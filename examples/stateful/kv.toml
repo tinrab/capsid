@@ -4,11 +4,11 @@
 # turn, each once the one before it answers /health. A drain or an update takes down
 # one replica at a time, and only while the other two answer /health.
 #
-# A replica is reached by its ordinal on a private network with ordinal names.
+# On a private network, each replica has a name with its number.
 # Create the network, uncomment [private_network] below, and deploy:
 #
 # capsid pull docker.io/library/python:3.13-slim
-# capsid network create store --service kv:8080 --ordinals kv=3
+# capsid network create store --service kv:8080
 # capsid deploy kv.toml
 #
 # A sandbox on the network that allows kv:8080 then writes a key to replica 1

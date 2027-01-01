@@ -57,7 +57,7 @@ The directory that `--edge-certificates` names has a `NAME.crt` and a `NAME.key`
 ## Certificates
 
 With an ACME account and at least one allowed edge that runs with `--edge-acme`, the leader gets a certificate for the host of every route.
-[Serve routes over HTTPS](/docs/guides/serve-routes-over-https) goes through it step by step.
+[Serve a web service over HTTPS with Let's Encrypt](/docs/guides/serve-routes-over-https) goes through it step by step.
 
 ```sh
 capsid certificate acme put \
@@ -79,7 +79,7 @@ capsid certificate acme put \
 - `--eab-key-id` and `--eab-hmac-key` need each other.
 - The CA checks a name with TLS-ALPN-01: it connects to port 443 of the name.
   The name's DNS has to point at an edge that listens there.
-- The leader orders nothing for names under `localhost`, for IP addresses, and for names that an edge's `--edge-certificates` covers.
+- The leader orders nothing for names under `localhost`, for IP addresses, and for names that every edge with `--edge-acme` has in its own `--edge-certificates`.
 - It never orders wildcard certificates, since they need a DNS challenge.
 - One certificate serves every route of a host, and stays with the host when the host passes to another project.
 - Putting an account with another directory replaces every certificate with one from the new CA.
@@ -125,6 +125,7 @@ An edge's options are set by whoever starts the daemon.
 | Limit                                                       | Value            |
 | ----------------------------------------------------------- | ---------------- |
 | Connections to an edge                                      | 16,384           |
+| Connections from one IPv4 address, or from one IPv6 `/64`   | 1,024            |
 | HTTP/2 requests at once on a connection                     | 256              |
 | Headers of one request                                      | 128, with 32 KiB |
 | Time for the TLS handshake                                  | 10 seconds       |

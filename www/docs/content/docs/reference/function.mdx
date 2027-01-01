@@ -25,24 +25,25 @@ writable_mib = 512
 
 ## Fields
 
-| Field                | Default             | Range                                         | Meaning                                                                    |
-| -------------------- | ------------------- | --------------------------------------------- | -------------------------------------------------------------------------- |
-| `name`               | required            | 1 to 63 letters, digits, `-`, or `_`          | The function's name in its project, which starts with a letter or digit    |
-| `image`              | required            |                                               | An image that's prepared already, because a deploy doesn't pull            |
-| `timeout_ms`         | 300,000 (5 minutes) | 100 to 86,400,000 (1 day)                     | How long one attempt at a call may take                                    |
-| `retries`            | 0                   | 0 to 10                                       | How often a failed call runs again                                         |
-| `setup_timeout_ms`   | 300,000 (5 minutes) | 1,000 to 3,600,000 (1 hour)                   | How long the program may take to ask for its first call                    |
-| `idle_ms`            | 60,000 (1 minute)   | 1,000 to 86,400,000 (1 day)                   | How long a sandbox beyond the `warm` ones waits for a call                 |
-| `max_age_ms`         | none                | 60,000 to 2,592,000,000 (1 minute to 30 days) | How old a sandbox with `reuse` gets before another replaces it             |
-| `reuse`              | `false`             | `true`, `false`                               | Whether a sandbox can take another call after its first                    |
-| `calls_per_sandbox`  | 1                   | 1 to 64                                       | How many calls a sandbox has at the same time                              |
-| `target_calls`       | `calls_per_sandbox` | 1 to `calls_per_sandbox`                      | How many calls each sandbox gets before another one starts                 |
-| `max_parameter_sets` | 8                   | 1 to 256                                      | How many sets of [parameters](#parameters) have sandboxes at the same time |
-| `warm`               | 0                   | 0 to `max_sandboxes`                          | How many sandboxes wait for calls, in addition to the busy ones            |
-| `max_sandboxes`      | 32                  | 1 to 256                                      | The most sandboxes at one time                                             |
-| `shared`             | `false`             | `true`, `false`                               | Whether the [projects below](#shared-functions) can call it                |
-| `schedule`           | none                | a table                                       | When to [call it](#schedule)                                               |
-| `snapshot`           | `false`             | `true`, `false`                               | Whether sandboxes start from a [copy](#snapshots) of one that is set up    |
+| Field                | Default             | Range                                         | Meaning                                                                         |
+| -------------------- | ------------------- | --------------------------------------------- | ------------------------------------------------------------------------------- |
+| `name`               | required            | 1 to 63 letters, digits, `-`, or `_`          | The function's name in its project, which starts with a letter or digit         |
+| `image`              | required            |                                               | An [image of the project](/docs/concepts/images), because a deploy doesn't pull |
+| `build`              | none                | a directory or a table                        | How to [build](/docs/reference/manifest#build) the image before the deploy      |
+| `timeout_ms`         | 300,000 (5 minutes) | 100 to 86,400,000 (1 day)                     | How long one attempt at a call may take                                         |
+| `retries`            | 0                   | 0 to 10                                       | How often a failed call runs again                                              |
+| `setup_timeout_ms`   | 300,000 (5 minutes) | 1,000 to 3,600,000 (1 hour)                   | How long the program may take to ask for its first call                         |
+| `idle_ms`            | 60,000 (1 minute)   | 1,000 to 86,400,000 (1 day)                   | How long a sandbox beyond the `warm` ones waits for a call                      |
+| `max_age_ms`         | none                | 60,000 to 2,592,000,000 (1 minute to 30 days) | How old a sandbox with `reuse` gets before another replaces it                  |
+| `reuse`              | `false`             | `true`, `false`                               | Whether a sandbox can take another call after its first                         |
+| `calls_per_sandbox`  | 1                   | 1 to 64                                       | How many calls a sandbox has at the same time                                   |
+| `target_calls`       | `calls_per_sandbox` | 1 to `calls_per_sandbox`                      | How many calls each sandbox gets before another one starts                      |
+| `max_parameter_sets` | 8                   | 1 to 256                                      | How many sets of [parameters](#parameters) have sandboxes at the same time      |
+| `warm`               | 0                   | 0 to `max_sandboxes`                          | How many sandboxes wait for calls, in addition to the busy ones                 |
+| `max_sandboxes`      | 32                  | 1 to 256                                      | The most sandboxes at one time                                                  |
+| `shared`             | `false`             | `true`, `false`                               | Whether the [projects below](#shared-functions) can call it                     |
+| `schedule`           | none                | a table                                       | When to [call it](#schedule)                                                    |
+| `snapshot`           | `false`             | `true`, `false`                               | Whether sandboxes start from a [copy](#snapshots) of one that is set up         |
 
 A function also takes these fields of a [manifest](/docs/reference/manifest), with the same defaults, ranges, and rules:
 

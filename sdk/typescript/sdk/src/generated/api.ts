@@ -12,11 +12,9 @@ export type AcquisitionState = {
   kind: "queued";
 } | {
   kind: "acquiring";
-  source: RunSource;
   stage: RunStage;
 } | {
   kind: "ready";
-  manifest: string;
   resolved: InstanceSpec;
 } | {
   kind: "failed";
@@ -74,10 +72,9 @@ export type ApiEndpoint = {
 export type ApiKeyId = string;
 
 export type Appended = {
-  end: number;
   epoch: number;
-  start: number;
-  tail: number;
+  generation: number;
+  index: number;
 };
 
 export type ApplyObjectRequest = {
@@ -89,6 +86,17 @@ export type ApplyObjectRequest = {
 export type Artifact = {
   digest: string;
   size_bytes: number;
+};
+
+export type AssignedLedgerShard = {
+  release_ms?: number | null;
+  role: LedgerShardRole;
+  shard: number;
+};
+
+export type AssignedLedgerShards = {
+  shards: AssignedLedgerShard[];
+  version: string;
 };
 
 export type AttachmentByNetworkId = {
@@ -163,22 +171,9 @@ export type Blocked = {
 
 export type BoundLedger = {
   access: LedgerAccess;
+  assign: boolean;
   name: string;
-};
-
-export type Broker = {
-  methods: string[];
-  name: string;
-  paths: string[];
-  remaining: EgressAllowance;
-  upstream: BrokerUpstream;
-  url: string;
-  usage: EgressUsage;
-};
-
-export type BrokerUpstream = {
-  host: string;
-  port: number;
+  reader?: string | null;
 };
 
 export type BucketAccess = "read" | "write";
@@ -265,6 +260,11 @@ export type CertificateFile = {
 
 export type Change = "created" | "updated" | "removed";
 
+export type ChangeRequest = {
+  change: SandboxChange;
+  request_id: RequestId;
+};
+
 export type CheckResult = {
   kind: "success";
 } | {
@@ -314,6 +314,7 @@ export type Checkpoint = {
   purpose?: Purpose;
   replica?: ReplicaOf | null;
   restores: AttemptId[];
+  secrets?: SecretId[];
   shared?: boolean;
   source_attempt: AttemptId;
   state: CheckpointState;
@@ -425,12 +426,20 @@ export type Claim = {
   backups?: BackupPolicy | null;
   gid?: number;
   path: string;
+  rebuild?: boolean;
   size_mib: number;
   uid?: number;
 };
 
+export type Claimant = {
+  data?: string | null;
+  index: number;
+  writer: Writer;
+};
+
 export type Claimed = {
   epoch: number;
+  generation: number;
   index: number;
 };
 
@@ -450,6 +459,12 @@ export type CommandStatus = {
   stderr: string;
   stdout: string;
   timed_out: boolean;
+};
+
+export type CommitRequest = {
+  base_process?: boolean;
+  name: string;
+  request_id: RequestId;
 };
 
 export type Compatibility = {
@@ -486,6 +501,11 @@ export type CreateLink = {
 export type CreateRequest = {
   request_id: RequestId;
   spec: InstanceSpec;
+};
+
+export type CreateShardsRequest = {
+  request_id: RequestId;
+  shards: NewLedgerShard[];
 };
 
 export type CreateTokenRequest = {
@@ -547,6 +567,10 @@ export type DatasetMount = {
   writable?: boolean;
 };
 
+export type Delay = "never" | {
+  after_ms: number;
+};
+
 export type DeployRequest = {
   lease_ms?: number | null;
   spec: FunctionSpec;
@@ -578,6 +602,8 @@ export type Detail = {
 } | {
   kind: "resumed";
   stalled_since: number;
+} | {
+  kind: "nearly_full";
 } | {
   instance: InstanceId;
   kind: "instance";
@@ -671,6 +697,16 @@ export type Detail = {
   reason: SegmentReason;
   to: NodeId;
 } | {
+  from?: InstanceId | null;
+  kind: "shard_assigned";
+  to?: InstanceId | null;
+} | {
+  kind: "replica_damaged";
+  worker: NodeId;
+} | {
+  kind: "replicas_forgotten";
+  left: number;
+} | {
   generation: number;
   kind: "generation";
 } | {
@@ -688,7 +724,6 @@ export type Direction = "up" | "down";
 
 export type Disruption = {
   handover_ms?: number;
-  ledger?: string | null;
   max_unavailable?: number | null;
   min_ready?: number | null;
 };
@@ -699,23 +734,71 @@ export type DisruptionBudget = {
   max_unavailable: number;
 };
 
-export type EgressAllowance = {
-  bytes: number;
-  concurrent: number;
-  requests: number;
+export type Done = "no" | "unknown";
+
+export type Egress = ("none" | "closed" | "public") | {
+  policy: string;
+} | {
+  allow: EgressAllowed;
+} | {
+  follows: PolicyUse;
+};
+
+export type EgressAllowed = {
+  hosts?: string[];
+  public?: boolean;
+  secrets?: string[];
+};
+
+export type EgressChange = {
+  set: Egress;
+} | {
+  edit: EgressEdit;
+};
+
+export type EgressEdit = {
+  allow?: string[];
+  deny?: string[];
+  secrets?: string[];
+};
+
+export type EgressHostTraffic = {
+  host: string;
+  port: number;
+  traffic: EgressTraffic;
 };
 
 export type EgressId = string;
 
-export type EgressPolicy = ("none" | "public") | {
-  restricted: PolicyReference;
-} | {
-  brokered: PolicyReference;
+export type EgressLeft = {
+  bytes?: number | null;
+  requests?: number | null;
 };
 
-export type EgressUsage = {
-  active: number;
+export type EgressPolicy = ("none" | "closed" | "public") | {
+  follows: PolicyUse;
+};
+
+export type EgressRefusal = {
+  at: number;
+  host: string;
+  port?: number | null;
+  reason: EgressRefusalReason;
+};
+
+export type EgressRefusalReason = "not_allowed" | "no_rule" | "certificate_refused" | "protected_address" | "limit_reached";
+
+export type EgressStatus = {
+  hosts: EgressHostTraffic[];
+  left?: EgressLeft | null;
+  policy?: PolicyReference | null;
+  refusals: EgressRefusal[];
+  refused: number;
+};
+
+export type EgressTraffic = {
   bytes: number;
+  connections: number;
   requests: number;
 };
 
@@ -732,6 +815,7 @@ export type Entry = {
 };
 
 export type EntryHeader = {
+  claim?: number | null;
   committed_at: number;
   epoch: number;
   generation: number;
@@ -739,6 +823,7 @@ export type EntryHeader = {
   kind: LedgerEntryKind;
   request_id: RequestId;
   size_bytes: number;
+  successors?: number[];
   writer: Writer;
 };
 
@@ -757,7 +842,7 @@ export type Event = {
   state: string;
 };
 
-export type EventKind = "instance" | "workload" | "job_run" | "run" | "volume" | "checkpoint" | "backup" | "workspace" | "durable" | "durable_shard" | "ledger" | "job_group" | "function" | "script_version" | "pool" | "route" | "gpu" | "budget" | "admission" | "object" | "fault";
+export type EventKind = "instance" | "workload" | "job_run" | "run" | "volume" | "checkpoint" | "backup" | "cluster_backup" | "workspace" | "durable" | "durable_shard" | "ledger" | "ledger_shard" | "job_group" | "function" | "script_version" | "pool" | "route" | "gpu" | "budget" | "admission" | "object" | "fault";
 
 export type EventPhase = "preparing" | "starting" | "switching" | "draining" | "retiring" | "aborting" | "succeeded" | "failed";
 
@@ -837,6 +922,14 @@ export type FaultId = string;
 
 export type Filesystem = "ext4" | "ext4_quota";
 
+export type FilesystemUse = {
+  available_bytes: number;
+  inodes: number;
+  inodes_used: number;
+  size_bytes: number;
+  used_bytes: number;
+};
+
 export type Fork = {
   checkpoint?: CheckpointId | null;
   created_by?: Principal | null;
@@ -849,6 +942,7 @@ export type Fork = {
 };
 
 export type ForkRequest = {
+  append_ledgers?: string[];
   names: string[];
   network?: string | null;
   placement?: Rules | null;
@@ -975,7 +1069,7 @@ export type FunctionSpec = {
   containers?: boolean;
   datasets?: DatasetMount[];
   durables?: string[];
-  egress?: EgressPolicy;
+  egress?: Egress;
   entrypoint?: string | null;
   environment?: Record<string, string>;
   events?: EventKind[];
@@ -1052,16 +1146,19 @@ export type GrantRequest = {
 };
 
 export type GuestIdentity = {
+  address?: string | null;
   attempt: AttemptId;
   children?: ChildBudget | null;
   egress: EgressPolicy;
   instance: InstanceId;
+  labels: Labels;
   ledgers: BoundLedger[];
   name: string;
   node: NodeId;
   ordinal?: number | null;
   replica?: string | null;
   resources: Resources;
+  volumes: MountedVolume[];
   workload?: string | null;
 };
 
@@ -1088,6 +1185,9 @@ export type GuestResult = {
 } | {
   busy: boolean;
   kind: "activity";
+} | {
+  kind: "volume_use";
+  volumes: Used[];
 } | {
   kind: "exec";
   output: ExecOutput;
@@ -1151,20 +1251,28 @@ export type GuestWorkspaceMount = {
 };
 
 export type Handover = {
-  answered?: boolean;
   deadline_at: number;
   reason: StopReason;
+  stage: HandoverStage;
 };
 
+export type HandoverStage = "shards" | "told" | "answered";
+
 export type Holder = {
+  data?: string | null;
   state: HolderState;
   writer: Writer;
 };
 
 export type HolderState = "running" | "stopped" | "unknown";
 
+export type HolderView = {
+  address: string;
+  replica?: string | null;
+};
+
 export type HostSettings = {
-  egress?: EgressPolicy;
+  egress?: Egress;
   max_replicas?: number;
   memory_mib?: number;
   replicas?: number;
@@ -1191,6 +1299,115 @@ export type IdentityDelivery = {
   tokens?: TokenFile[];
 };
 
+export type Image = {
+  configuration: ObjectSpec;
+  defaults: ImageDefaults;
+  layers: ImageLayer[];
+  manifest: ObjectSpec;
+};
+
+export type ImageDefaults = {
+  command: string[];
+  entrypoint: string[];
+  environment: Record<string, string>;
+  stop_signal: string;
+  user: string;
+  working_directory: string;
+};
+
+export type ImageHistory = {
+  name: NamedImage;
+  versions: ImageVersion[];
+};
+
+export type ImageInspection = {
+  image: Image;
+  name?: NamedImage | null;
+  version?: ImageVersion | null;
+};
+
+export type ImageLayer = {
+  blob: ObjectSpec;
+  diff_id: string;
+  expanded_bytes: number;
+  files: number;
+};
+
+export type ImageList = {
+  images: NamedImage[];
+  requests: ImageOperation[];
+};
+
+export type ImageNameId = string;
+
+export type ImageOperation = {
+  name: string;
+  project: ProjectId;
+  request_id: RequestId;
+  state: ImageRequestState;
+};
+
+export type ImageOrigin = {
+  digest: string;
+  kind: "pull";
+  reference: string;
+} | {
+  kind: "import";
+} | {
+  context?: string | null;
+  kind: "build";
+} | {
+  instance: InstanceId;
+  kind: "commit";
+  name: string;
+} | {
+  image: string;
+  kind: "tag";
+  project?: ProjectId | null;
+};
+
+export type ImageRemoveRequest = {
+  image: string;
+};
+
+export type ImageRequestState = {
+  kind: "queued";
+  reason?: PendingReason | null;
+} | {
+  kind: "resolving";
+} | {
+  kind: "transferring";
+} | {
+  kind: "checking";
+} | {
+  image: Tagged;
+  kind: "ready";
+} | {
+  category: Category;
+  kind: "failed";
+  reason: string;
+};
+
+export type ImageRollbackRequest = {
+  image: string;
+  request_id: RequestId;
+};
+
+export type ImageTagRequest = {
+  image: string;
+  name: string;
+  request_id: RequestId;
+};
+
+export type ImageVersion = {
+  bytes: number;
+  created_at: number;
+  created_by?: Principal | null;
+  image: string;
+  number: number;
+  origin: ImageOrigin;
+};
+
 export type InitStep = {
   argv: string[];
   environment?: Record<string, string>;
@@ -1215,9 +1432,11 @@ export type Inspection = {
 export type Instance = {
   arrived?: boolean;
   attempt: AttemptId;
+  captured_secrets?: SecretId[];
+  changes?: number;
   completion?: Completion | null;
   created_by?: Principal | null;
-  creation_input?: NamedCreation | null;
+  creation_input?: RunSpec | null;
   desired: DesiredState;
   fault?: InstanceFault | null;
   gpu_kind?: string | null;
@@ -1229,11 +1448,13 @@ export type Instance = {
   observed: ObservedState;
   operation: OperationId;
   previous_attempt?: AttemptId | null;
+  private_address?: string | null;
   project: ProjectId;
   pruned_attempts?: number;
   publisher?: WorkloadId | null;
   replaced_by?: InstanceId | null;
   restart?: Control;
+  runs_since: number;
   saves?: Saves;
   script_host?: boolean;
   sleep?: Sleep | null;
@@ -1253,6 +1474,23 @@ export type InstanceAction = {
 } | {
   kind: "clock";
   offset_ms: number;
+} | {
+  kind: "disk_slow";
+  per_second: number;
+  volume: number;
+} | {
+  attempt: AttemptId;
+  kind: "disk_fail";
+  volume: number;
+} | {
+  kind: "disk_full";
+  volume: number;
+} | {
+  attempt: AttemptId;
+  kind: "lose_writes";
+} | {
+  attempt: AttemptId;
+  kind: "lose_volumes";
 };
 
 export type InstanceFault = {
@@ -1297,6 +1535,7 @@ export type InstanceSpec = {
   private_network?: AttachmentByNetworkId | null;
   process?: ProcessSettings;
   published_ports?: string[];
+  rebuild?: RebuildableVolumes | null;
   resources: Resources;
   restart?: RestartPolicy;
   runtime?: Runtime;
@@ -1388,15 +1627,136 @@ export type Lease = {
 
 export type LedgerAccess = "read" | "append";
 
-export type LedgerBinding = {
-  access: LedgerAccess;
-  ledger?: LedgerId | null;
-  name: string;
+export type LedgerAppendTo = {
+  data?: string | null;
+  data_base64?: string | null;
+  epoch?: number | null;
+  expect_next?: number | null;
+  request_id?: RequestId | null;
+  shard?: number;
 };
 
-export type LedgerEntryKind = "data" | "claim" | "release";
+export type LedgerAssignmentRequest = {
+  after?: string | null;
+  ledger: string;
+  ready?: number[];
+  wait_ms?: number | null;
+};
+
+export type LedgerBinding = {
+  access: LedgerAccess;
+  assign?: boolean;
+  followers?: number | null;
+  ledger?: LedgerId | null;
+  name: string;
+  reader?: string | null;
+};
+
+export type LedgerCause = "expect_next" | "epoch" | "not_holder" | "released" | "ended" | "parent" | "successor" | "snapshot" | "request_id" | "trimmed";
+
+export type LedgerEnd = {
+  index: number;
+  successors?: number[];
+};
+
+export type LedgerEntryKind = "data" | "claim" | "release" | "end";
 
 export type LedgerId = string;
+
+export type LedgerReadFrom = {
+  from: number;
+  shard: number;
+};
+
+export type LedgerReadRequest = {
+  limit?: number | null;
+  shards: LedgerReadFrom[];
+  wait_ms?: number;
+};
+
+export type LedgerReaderPosition = {
+  index: number;
+  shard: number;
+};
+
+export type LedgerReaderReport = {
+  positions: LedgerReaderPosition[];
+};
+
+export type LedgerSetRequest = {
+  hold_mib?: number | null;
+  keep_snapshots?: number | null;
+  max_mib?: number | null;
+  max_shards?: number | null;
+};
+
+export type LedgerShardAppend = {
+  append: number;
+  shard: number;
+  appended: Appended;
+} | {
+  append: number;
+  shard: number;
+  failed: LedgerWriteFailure;
+} | {
+  append: number;
+  shard: number;
+  skipped: {
+    after: number;
+  };
+};
+
+export type LedgerShardFailure = {
+  failure: Category;
+  reason: string;
+};
+
+export type LedgerShardList = {
+  all?: boolean;
+  shards: ListedLedgerShard[];
+  version: number;
+};
+
+export type LedgerShardParent = {
+  epoch: number;
+  shard: number;
+};
+
+export type LedgerShardRead = {
+  shard: number;
+  page: PageHeader;
+} | {
+  shard: number;
+  failure: LedgerShardFailure;
+};
+
+export type LedgerShardRole = "hold" | "follow";
+
+export type LedgerShardState = "active" | "lost" | "removed";
+
+export type LedgerShardTail = {
+  shard: number;
+  tail: Tail;
+} | {
+  shard: number;
+  failure: LedgerShardFailure;
+};
+
+export type LedgerTailRequest = {
+  shards: number[];
+};
+
+export type LedgerWriteFailure = {
+  cause?: LedgerCause | null;
+  done: Done;
+  ended?: LedgerEnd | null;
+  epoch?: number | null;
+  failure: Category;
+  holder?: Holder | null;
+  next?: number | null;
+  reason: string;
+  retry_after_ms?: number | null;
+};
 
 export type Lifecycle = {
   kind: "active";
@@ -1462,6 +1822,19 @@ export type LinkId = string;
 
 export type LinkKind = "view" | "control" | "devtools";
 
+export type ListedLedgerShard = {
+  ended?: LedgerEnd | null;
+  epoch: number;
+  holder?: Claimant | null;
+  note?: string | null;
+  parent?: LedgerShardParent | null;
+  shard: number;
+  snapshot?: SnapshotRef | null;
+  state: LedgerShardState;
+  version: number;
+  writable: boolean;
+};
+
 export type LiveLink = {
   created_at: number;
   created_by: Principal;
@@ -1490,7 +1863,7 @@ export type Measured = {
   waiting: number;
 };
 
-export type Meter = "vcpu_seconds" | "memory_mib_seconds" | "gpu_seconds" | "instance_seconds" | "disk_mib_seconds" | "snapshot_mib_seconds" | "dataset_mib_seconds" | "script_invocations" | "script_cpu_ms" | "function_calls" | "route_requests" | "route_mib" | "durable_mib_seconds" | "durable_requests" | "ledger_mib_seconds" | "ledger_append_mib" | "ledger_appends" | "bucket_mib_seconds" | "bucket_writes";
+export type Meter = "vcpu_seconds" | "memory_mib_seconds" | "gpu_seconds" | "instance_seconds" | "disk_mib_seconds" | "snapshot_mib_seconds" | "image_mib_seconds" | "dataset_mib_seconds" | "script_invocations" | "script_cpu_ms" | "function_calls" | "route_requests" | "route_mib" | "durable_mib_seconds" | "durable_requests" | "ledger_mib_seconds" | "ledger_append_mib" | "ledger_appends" | "bucket_mib_seconds" | "bucket_writes";
 
 export type Migration = {
   node: NodeId;
@@ -1517,11 +1890,22 @@ export type MountStatus = {
   state: MountState;
 };
 
+export type MountedVolume = {
+  path: string;
+  read_only: boolean;
+  replaced: number;
+};
+
 export type MoveReason = "assign" | "rebalance" | "failover" | "drain";
 
-export type NamedCreation = {
-  manifest: string;
-  run: RunSpec;
+export type NamedImage = {
+  current: ImageVersion;
+  foreign?: boolean;
+  id: ImageNameId;
+  name: string;
+  project: ProjectId;
+  share: Share;
+  used_at?: number | null;
 };
 
 export type NetworkId = string;
@@ -1533,6 +1917,11 @@ export type NewCall = {
   stream?: boolean;
 };
 
+export type NewLedgerShard = {
+  note?: string | null;
+  parent?: LedgerShardParent | null;
+};
+
 export type NodeId = string;
 
 export type Object = {
@@ -1540,7 +1929,12 @@ export type Object = {
   kind: ObjectKind;
 };
 
-export type ObjectKind = "cluster" | "project" | "instance" | "workload" | "job_group" | "pool" | "function" | "durable" | "script" | "hook" | "kind" | "object" | "volume" | "backup" | "checkpoint" | "image" | "artifact" | "bundle" | "network" | "route" | "api_key" | "ledger" | "bucket" | "dataset" | "workspace" | "secret" | "kms" | "ca" | "egress" | "fault" | "token" | "oidc" | "session" | "access" | "role" | "activity" | "usage" | "metrics" | "profile" | "restriction";
+export type ObjectKind = "cluster" | "project" | "instance" | "workload" | "job_group" | "pool" | "function" | "durable" | "script" | "hook" | "kind" | "object" | "volume" | "backup" | "checkpoint" | "image" | "bundle" | "network" | "route" | "api_key" | "ledger" | "bucket" | "dataset" | "workspace" | "secret" | "kms" | "ca" | "egress" | "fault" | "token" | "oidc" | "session" | "access" | "role" | "activity" | "usage" | "metrics" | "profile" | "restriction";
+
+export type ObjectSpec = {
+  bytes: number;
+  digest: string;
+};
 
 export type ObjectTarget = {
   kind: ObjectKind;
@@ -1558,6 +1952,7 @@ export type ObservedState = {
   stage: StartupStage;
 } | {
   application_ready: boolean;
+  changes?: number;
   kind: "running";
   readiness?: CheckStatus | null;
   sidecars?: SidecarStatus[];
@@ -1569,6 +1964,9 @@ export type ObservedState = {
   kind: "failed";
   reason: string;
   stage: StartupStage;
+} | {
+  kind: "interrupted";
+  outcome?: ExitOutcome | null;
 } | {
   kind: "unknown";
   reason: string;
@@ -1630,10 +2028,12 @@ export type Page = {
 export type PageCache = "auto" | "drop" | "keep";
 
 export type PageHeader = {
+  ended?: LedgerEnd | null;
   entries: EntryHeader[];
+  generation: number;
   next: number;
-  snapshot?: SnapshotRef | null;
   tail: number;
+  trimmed?: SnapshotRef | null;
 };
 
 export type Part = {
@@ -1667,7 +2067,7 @@ export type PayloadOutcome = {
   kind: "cancelled";
 };
 
-export type PendingReason = "cpu_capacity" | "memory_capacity" | "gpu_capacity" | "gpu_unusable" | "disk_capacity" | "reservations_unavailable" | "resource_capacity" | "authority_unavailable" | "fetching_image" | "fetching_bundle" | "fetching_dataset" | "preparation_unavailable" | "checkpoint_key" | "volume_key";
+export type PendingReason = "cpu_capacity" | "memory_capacity" | "gpu_capacity" | "gpu_unusable" | "disk_capacity" | "reservations_unavailable" | "resource_capacity" | "authority_unavailable" | "fetching_image" | "preparing_image" | "fetching_bundle" | "fetching_dataset" | "preparation_unavailable" | "checkpoint_key" | "volume_key";
 
 export type Period = "day" | "month";
 
@@ -1697,12 +2097,15 @@ export type PolicyReference = {
   revision: number;
 };
 
+export type PolicyUse = {
+  id: EgressId;
+  public: boolean;
+};
+
 export type Preference = {
   labels: Labels;
   weight: number;
 };
-
-export type PreparationId = string;
 
 export type Principal = {
   kind: "root";
@@ -1713,6 +2116,7 @@ export type Principal = {
 } | {
   instance: InstanceId;
   kind: "guest";
+  name: string;
   workload?: WorkloadId | null;
 } | {
   id: ScriptId;
@@ -1854,7 +2258,7 @@ export type PublicationTarget = {
 
 export type PullPolicy = "missing" | "never";
 
-export type Purpose = "kept" | "sleep" | "idle" | "pressure" | "displaced" | "move" | "save";
+export type Purpose = "kept" | "sleep" | "idle" | "pressure" | "displaced" | "move" | "reboot" | "save";
 
 export type PutFinalizerRequest = {
   held: boolean;
@@ -1916,9 +2320,11 @@ export type Quota = {
     durable_mib?: number;
     functions?: number;
     gpus?: number;
+    image_mib?: number;
     instances?: number;
     job_groups?: number;
     ledger_mib?: number;
+    ledger_shards?: number;
     ledgers?: number;
     log_mib?: number;
     memory_mib?: number;
@@ -1946,6 +2352,11 @@ export type QuotaBudget = {
   period: Period;
 };
 
+export type RebuildableVolumes = {
+  leased?: boolean;
+  replaced?: Record<string, number>;
+};
+
 export type ReconcilerKind = {
   created_at: number;
   delivery?: ScriptDelivery | null;
@@ -1967,7 +2378,7 @@ export type Rejection = {
 } | {
   kind: "host_port";
 } | {
-  kind: "restricted_egress";
+  kind: "egress_policies";
 } | {
   kind: "public_egress";
 } | {
@@ -2024,6 +2435,11 @@ export type RemoveRequest = {
   request_id: RequestId;
 };
 
+export type RemovedImages = {
+  steps?: number;
+  versions: Tagged[];
+};
+
 export type Replica = {
   blocked?: Blocked | null;
   failure?: FailureRetirement | null;
@@ -2050,6 +2466,16 @@ export type ReplicaInspection = {
 export type ReplicaOf = {
   ordinal: number;
   workload: WorkloadId;
+};
+
+export type ReplicaState = "serving" | "starting" | "stopping";
+
+export type ReplicaView = {
+  address: string;
+  labels?: Labels;
+  ordinal?: number | null;
+  ready: boolean;
+  state: ReplicaState;
 };
 
 export type Report = {
@@ -2157,6 +2583,7 @@ export type Restriction = {
     function_warm?: number;
     image_mib?: number;
     instance_gpus?: number;
+    instance_lifetime_ms?: number;
     instance_memory_mib?: number;
     instance_priority?: number;
     instance_vcpus?: number;
@@ -2164,7 +2591,7 @@ export type Restriction = {
     job_attempts?: number;
     job_timeout_ms?: number;
     ledger_append_rate?: number;
-    ledger_batch_kib?: number;
+    ledger_entry_kib?: number;
     ledger_snapshot_mib?: number;
     ledger_storage_mib?: number;
     object_mib?: number;
@@ -2276,15 +2703,10 @@ export type RunResponse = Creation | RunIntent;
 
 export type RunSource = {
   kind: "resolved";
-  manifest: string;
   spec: InstanceSpec;
 } | {
-  kind: "registry";
-  pull_request: RequestId;
-  reference: string;
-} | {
-  kind: "preparation";
-  preparation: PreparationId;
+  kind: "awaited";
+  request: RequestId;
 };
 
 export type RunSpec = {
@@ -2298,7 +2720,7 @@ export type RunSpec = {
   containers?: boolean;
   datasets?: DatasetMount[];
   durables?: string[];
-  egress?: EgressPolicy;
+  egress?: Egress;
   entrypoint?: string | null;
   environment?: Record<string, string>;
   events?: EventKind[];
@@ -2338,7 +2760,7 @@ export type RunSpec = {
   workspaces?: WorkspaceMountRequest[];
 };
 
-export type RunStage = "capacity" | "quota" | "queued" | "resolving" | "transferring" | "preparing";
+export type RunStage = "capacity" | "quota" | "queued" | "resolving" | "transferring" | "checking";
 
 export type RunState = {
   blocked?: Blocked | null;
@@ -2357,6 +2779,13 @@ export type RunState = {
 export type Runtime = "firecracker" | "gvisor" | "docker" | "host";
 
 export type RuntimeMode = "jailed" | "confined";
+
+export type SandboxChange = {
+  egress?: EgressChange | null;
+  lifetime?: Delay | null;
+  sleep_after?: Delay | null;
+  tags?: Record<string, string | null>;
+};
 
 export type Save = {
   checkpoint: CheckpointId;
@@ -2406,6 +2835,8 @@ export type SealedFiles = {
   volumes?: Artifact[];
 };
 
+export type SecretId = string;
+
 export type SecretsDelivery = {
   credentials?: Record<string, CredentialBinding>;
   environment?: Record<string, string>;
@@ -2419,6 +2850,17 @@ export type Selected = number | string;
 export type Selection = {
   revision: RevisionId;
   run_request: RequestId;
+};
+
+export type ServiceView = {
+  address: string;
+  holder?: HolderView | null;
+  name: string;
+  ports: number[];
+  ready: number;
+  replicas: ReplicaView[];
+  version: string;
+  wakes?: boolean;
 };
 
 export type SessionEvent = {
@@ -2470,6 +2912,8 @@ export type Settings = {
   timezone?: string | null;
 };
 
+export type Share = "private" | "subtree" | "cluster";
+
 export type Sidecar = {
   argv: string[];
   environment?: Record<string, string>;
@@ -2512,7 +2956,7 @@ export type SleepCopy = {
   whole_since?: number | null;
 };
 
-export type SleepReason = "idle" | "requested" | "pressure" | "displaced" | "moving";
+export type SleepReason = "idle" | "requested" | "pressure" | "displaced" | "moving" | "reboot";
 
 export type SnapshotObject = {
   bucket: string;
@@ -2523,7 +2967,7 @@ export type SnapshotObject = {
 export type SnapshotRef = {
   digest: string;
   epoch: number;
-  holder?: Writer | null;
+  holder?: Claimant | null;
   index: number;
   objects?: boolean;
   size_bytes: number;
@@ -2620,12 +3064,22 @@ export type Suspension = {
   until?: number | null;
 };
 
+export type Tagged = {
+  image: string;
+  name: string;
+  number: number;
+};
+
 export type Tail = {
+  ended?: LedgerEnd | null;
   epoch: number;
   first: number;
+  generation: number;
   holder?: Holder | null;
+  max_bytes: number;
   next: number;
   snapshot?: SnapshotRef | null;
+  stored_bytes: number;
 };
 
 export type Tcp = {
@@ -2646,7 +3100,7 @@ export type Template = {
   containers?: boolean;
   datasets?: DatasetMount[];
   durables?: string[];
-  egress?: EgressPolicy;
+  egress?: Egress;
   entrypoint?: string | null;
   environment?: Record<string, string>;
   events?: EventKind[];
@@ -2728,6 +3182,7 @@ export type Total = {
 
 export type Trimmed = {
   first: number;
+  generation: number;
 };
 
 export type Uncertainty = {
@@ -2739,7 +3194,7 @@ export type UpdatePhase = {
   blocked?: string | null;
   kind: "preparing";
 } | {
-  deadline_at: number;
+  deadline_at?: number | null;
   kind: "starting";
   ready_since?: number | null;
 } | {
@@ -2799,6 +3254,11 @@ export type UpdateStatus = {
 };
 
 export type UpdateStrategy = "rolling" | "stop_before_start";
+
+export type Used = {
+  device: number;
+  filesystem: FilesystemUse;
+};
 
 export type VolumeId = string;
 
@@ -2861,6 +3321,7 @@ export type WorkerRejection = {
 };
 
 export type Workload = {
+  claimed?: Record<string, Record<string, never>>;
   created_by?: Principal | null;
   desired_replicas: number;
   disruption?: Disruption;

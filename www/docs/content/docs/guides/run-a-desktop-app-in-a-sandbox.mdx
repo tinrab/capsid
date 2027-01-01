@@ -1,0 +1,160 @@
+---
+title: Run a desktop app in a sandbox and use it in your browser
+description: Run a desktop program such as Blender in a Capsid sandbox, control it from your browser, and share its screen with your team.
+---
+
+In this guide, you run Blender on a server and use it in a tab of your browser, without installing it on your machine.
+Then you share its screen with your team, and with a customer who only watches.
+The same steps work for any Linux program with a window.
+
+The program runs in a **sandbox** of [Capsid](/docs), a small VM that starts from a Docker image.
+A server has no display, so the image brings one: a VNC server, which draws the windows into memory and sends the picture to whoever connects.
+If it listens on port 5900, Capsid shows the sandbox's screen on a web page.
+
+## Before you start
+
+- The `capsid` command on your machine, [connected to a host](/docs/guides/use-capsid-from-another-machine) that has KVM, or [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) and a daemon that runs as root.
+- 45 GiB of free disk on the host to build the image, and 4 vCPUs and 4 GiB of memory to run it.
+- To share the screen, an **edge**, a host that [serves host names over HTTPS](/docs/guides/serve-routes-over-https), with an [identity provider](/docs/guides/sign-in-with-your-identity-provider) where your people sign in.
+  Without them, you can still use the screen yourself.
+
+## Build the image
+
+The image has Blender, a small window manager, which gives windows their frames and lets you move them, and TigerVNC, whose `Xvnc` is both the display and the VNC server.
+Put its two files in a folder:
+
+```sh
+mkdir studio
+cd studio
+```
+
+```dockerfile title="Dockerfile"
+FROM debian:trixie-slim
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends \
+    blender libgl1-mesa-dri openbox tigervnc-standalone-server \
+  && rm -rf /var/lib/apt/lists/*
+RUN useradd --create-home artist
+COPY desktop /usr/local/bin/desktop
+USER artist
+WORKDIR /home/artist
+CMD ["sh", "/usr/local/bin/desktop"]
+```
+
+`desktop` starts the display, waits for it, and then starts the window manager and Blender:
+
+```sh title="desktop"
+#!/bin/sh
+export DISPLAY=:1
+Xvnc :1 -rfbport 5900 -localhost -SecurityTypes None -geometry 1280x800 &
+until [ -S /tmp/.X11-unix/X1 ]; do sleep 0.1; done
+openbox &
+exec blender
+```
+
+`-SecurityTypes None` turns off the password, and `-localhost` lets only the sandbox itself connect.
+Capsid connects from inside, and checks who may see the screen.
+
+Build the image on the host with [`capsid build`](/docs/guides/build-an-image-from-a-dockerfile), which needs no Docker:
+
+```sh
+capsid build . -t blender
+```
+
+The build downloads about 1 GiB of packages.
+
+## Open the screen
+
+```sh
+capsid run -d --name studio --screen \
+  --cpus 4 --memory-mib 4096 --writable-mib 4096 --sleep-after 10m \
+  blender
+capsid screen studio
+```
+
+`--screen` tells Capsid that the sandbox has a screen, and the three sizes are what Blender gets of the host: 4 CPUs, 4 GiB of memory, and 4 GiB of disk for its files.
+
+`capsid screen` opens a page with Blender in your browser.
+Your mouse and keyboard control it until you press Ctrl+C in the terminal.
+The bar at the top sends text to the clipboard of the sandbox, and can stop your input so that you only watch.
+
+`--sleep-after 10m` lets the sandbox [sleep](/docs/guides/let-idle-sandboxes-sleep) ten minutes after the last screen closed.
+When you open the screen again, Blender is as you left it.
+
+To look without opening the page, write a picture:
+
+```sh
+capsid screen studio --shot studio.png
+```
+
+To bring a file of yours into the sandbox, use `capsid cp scene.blend studio:/home/artist/scene.blend`, and swap the two to get one out.
+
+## Share the screens
+
+The page from `capsid screen` works only on your machine.
+For others, give the screens a host name with a [route](/docs/concepts/routes), which leads requests for a name at the edge to something in Capsid.
+One route serves every sandbox of its [project](/docs/concepts/projects), a space with its own sandboxes and members, that was started with `--screen`.
+Point the DNS name at the edge, and make the route once:
+
+```sh
+capsid route put screens --host screens.acme.example --screens --access people
+```
+
+Now anyone who signs in and has `route.act` in the project, which the [role](/docs/concepts/access#roles) `member` has, can open the sandbox by its name:
+
+```txt
+https://screens.acme.example/studio
+```
+
+Sandboxes that you start later with `--screen` get an address too.
+[Routes](/docs/reference/route#screens) has the rules.
+
+<Callout type="warn">
+  Whoever opens a screen here controls it, and can do in the sandbox what its programs can. Keep
+  screens that only some people may use in a [project](/docs/concepts/projects) of their own.
+</Callout>
+
+## Give someone a link
+
+For someone who can't sign in, such as a customer, make a link to one sandbox:
+
+```sh
+capsid link create studio --view
+```
+
+Whoever has the URL watches the screen for an hour, and can't use it.
+`--control` instead of `--view` gives them the mouse and the keyboard, and `--ttl 8h` a longer time.
+`capsid link ls studio` shows the links that work, and `capsid link rm studio ID` ends one, for everyone who has it open.
+
+A page of your own can show the screen, if the link names the page's origin:
+
+```sh
+capsid link create studio --view --embed https://app.acme.example
+```
+
+```html
+<iframe src="https://screens.acme.example/studio?link=…" width="1280" height="860"></iframe>
+```
+
+An app makes and ends such links for its visitors with `sandbox.link('view', { embed: [origin] })` in the [TypeScript SDK](/docs/reference/typescript-sdk#sandboxes), or with `box.link("view", embed=[origin])` in the [Python SDK](/docs/reference/python-sandboxes).
+[Routes](/docs/reference/route#links) has the rules for links.
+
+## Clean up
+
+```sh
+capsid route rm screens
+capsid stop studio && capsid rm studio
+capsid image rm blender --yes
+capsid dataset rm build-src-blender --yes
+capsid volume rm build-cache --yes
+```
+
+`build-cache` has the finished steps of all builds in the project, so leave it if you build other images.
+If you made no route, leave out the first command.
+Delete the folder `studio` too.
+
+## Next
+
+- [Run a browser for an AI agent](/docs/guides/run-a-browser-for-an-agent): Chromium with a screen, from one command.
+- [Checkpoint a running sandbox and fork copies of it](/docs/guides/checkpoint-and-fork): copies of a sandbox keep its screen, each with its own.
+- [Render many Blender scenes on a cluster](/docs/guides/render-many-blender-scenes): Blender without a window, one job for each scene.

@@ -115,19 +115,22 @@ Show the project's script host, which Capsid runs while the project has scripts,
 capsid script host [OPTIONS]
 ```
 
-| Option                          | Values                  | Meaning                                                                                         |
-| ------------------------------- | ----------------------- | ----------------------------------------------------------------------------------------------- |
-| `--replicas REPLICAS`           |                         | The replicas it keeps; 1 by default                                                             |
-| `--max-replicas MAX_REPLICAS`   |                         | Up to how many replicas it scales for edge requests and CPU; as many as `--replicas` by default |
-| `--cpus CPUS`                   |                         | The vCPUs of each replica                                                                       |
-| `--memory-mib MEMORY_MIB`       |                         | The memory of each replica, which its isolates share                                            |
-| `--egress EGRESS`               |                         | Where scripts' `fetch` may go: none or public                                                   |
-| `--egress-policy EGRESS_POLICY` |                         | An egress policy of the project that scripts' `fetch` follows                                   |
-| `--runtime RUNTIME`             | `firecracker`, `gvisor` | The runtime of the script host                                                                  |
+| Option                                          | Values                     | Meaning                                                                                                                                                                                                                                                                                                                                                                        |
+| ----------------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--replicas REPLICAS`                           |                            | The replicas it keeps; 1 by default                                                                                                                                                                                                                                                                                                                                            |
+| `--max-replicas MAX_REPLICAS`                   |                            | Up to how many replicas it scales for edge requests and CPU; as many as `--replicas` by default                                                                                                                                                                                                                                                                                |
+| `--cpus CPUS`                                   |                            | The vCPUs of each replica                                                                                                                                                                                                                                                                                                                                                      |
+| `--memory-mib MEMORY_MIB`                       |                            | The memory of each replica, which its isolates share                                                                                                                                                                                                                                                                                                                           |
+| `--egress-policy NAME`                          |                            | The egress policy it follows                                                                                                                                                                                                                                                                                                                                                   |
+| `--allow-host HOST[:PORT]`                      |                            | A host it may reach, at port 443 unless you name one; `*.example.com` is every host below example.com; repeat for several                                                                                                                                                                                                                                                      |
+| `--secret-host [ENV=]SECRET@HOST[:PORT][:FORM]` |                            | A host at which Capsid adds the secret to each request, so that nothing in the sandbox has it: as a bearer token, with `basic` or `basic/USER` as a password, or as the value of the header that FORM names; ENV gets a placeholder, for programs that don't start without one; repeat for several. It may reach nothing else, except with `--allow-host` or `--egress public` |
+| `--runtime RUNTIME`                             | `firecracker`, `gvisor`    | The runtime of the script host                                                                                                                                                                                                                                                                                                                                                 |
+| `--egress none\|closed\|public`                 | `none`, `closed`, `public` | Where scripts' `fetch` may go: `none` or `public`                                                                                                                                                                                                                                                                                                                              |
 
 **Rules**
 
-- `--egress` can't be used with `--egress-policy`.
+- `--egress-policy` can't be used with `--allow-host`, `--secret-host`, or `--egress`.
+- `--allow-host` can't be used with `--egress`.
 
 ## capsid route
 
@@ -311,14 +314,14 @@ Create or change an admission hook: a script or an HTTPS endpoint that sees each
 capsid hook put [OPTIONS] <NAME>
 ```
 
-| Option              | Default                                  | Values                                                  | Meaning                                                                                                                             |
-| ------------------- | ---------------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `--script SCRIPT`   | none                                     |                                                         | A script of this project, served by one of its script hosts                                                                         |
-| `--url URL`         | none                                     |                                                         | An HTTPS endpoint that receives a POST for each request                                                                             |
-| `--on OPERATIONS`   | `deploy,create,run,function,pool,object` | `deploy`, `create`, `run`, `function`, `pool`, `object` | The requests the hook sees, separated by commas: deploy, create, run, the deploys of a function or a pool, and the objects of kinds |
-| `--mode MODE`       | `validate`                               | `validate`, `mutate`                                    | Whether the hook only refuses requests, or may also change them                                                                     |
-| `--timeout TIMEOUT` |                                          |                                                         | How long the hook may take to answer, such as 500ms; 2s by default                                                                  |
-| `--failure FAILURE` | `deny`                                   | `deny`, `allow`                                         | What a request meets when the hook cannot answer: deny refuses it, and allow lets it through and records the failure                |
+| Option              | Default                                  | Values                                                            | Meaning                                                                                                                             |
+| ------------------- | ---------------------------------------- | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `--script SCRIPT`   | none                                     |                                                                   | A script of this project, served by one of its script hosts                                                                         |
+| `--url URL`         | none                                     |                                                                   | An HTTPS endpoint that receives a POST for each request                                                                             |
+| `--on OPERATIONS`   | `deploy,create,run,function,pool,object` | `deploy`, `create`, `run`, `change`, `function`, `pool`, `object` | The requests the hook sees, separated by commas: deploy, create, run, the deploys of a function or a pool, and the objects of kinds |
+| `--mode MODE`       | `validate`                               | `validate`, `mutate`                                              | Whether the hook only refuses requests, or may also change them                                                                     |
+| `--timeout TIMEOUT` |                                          |                                                                   | How long the hook may take to answer, such as 500ms; 2s by default                                                                  |
+| `--failure FAILURE` | `deny`                                   | `deny`, `allow`                                                   | What a request meets when the hook cannot answer: deny refuses it, and allow lets it through and records the failure                |
 
 **Rules**
 

@@ -18,24 +18,24 @@ From Python and TypeScript, the SDKs have functions for most routes: see [Python
 
 ## Routes
 
-| Route                                                                        | For                                                                            |
-| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `/v1/self`                                                                   | [Who the sandbox is](#identity)                                                |
-| `/v1/identity`, `/v1/identity/certificate`                                   | [Tokens and certificates of the workload identity](#identity)                  |
-| `/v1/secrets`, `/v1/credentials`, `/v1/brokers`                              | [Secrets, database users, and broker routes](#secrets-credentials-and-brokers) |
-| `/v1/result`                                                                 | [The attempt's result](#results)                                               |
-| `/v1/events`                                                                 | [Changes in the project](#events)                                              |
-| `/v1/self/events`, `/v1/self/hold`, `/v1/self/stop`                          | [The sandbox's own lifecycle](#sleep-and-wake)                                 |
-| `/v1/services/NAME`                                                          | [Private services](#private-services)                                          |
-| `/v1/kms/NAME`                                                               | [KMS keys](#kms-keys)                                                          |
-| `/v1/ca/NAME/…`                                                              | [Certificate authorities](#certificate-authorities)                            |
-| `/v1/children…`                                                              | [Child sandboxes](#child-sandboxes)                                            |
-| `/v1/api/PATH`                                                               | [The project API](#the-project-api)                                            |
-| `/v1/kinds/KIND/…`                                                           | [Reconciling a kind](#reconciling-a-kind)                                      |
-| `/v1/functions/…`, `/v1/calls/…`, `/v1/call-parts`                           | [Guest API: functions](/docs/reference/guest-api-functions)                    |
-| `/v1/durables/CLASS/KEY…`, `/v1/storage/sql`, `/v1/storage/kv…`, `/v1/alarm` | [Guest API: durables](/docs/reference/guest-api-durables)                      |
-| `/v1/ledgers…`                                                               | [Guest API: ledgers](/docs/reference/guest-api-ledgers)                        |
-| `/v1/buckets…`, and every path outside `/v1` as S3                           | [Guest API: buckets](/docs/reference/guest-api-buckets)                        |
+| Route                                                                        | For                                                           |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `/v1/self`                                                                   | [Who the sandbox is](#identity)                               |
+| `/v1/identity`, `/v1/identity/certificate`                                   | [Tokens and certificates of the workload identity](#identity) |
+| `/v1/secrets`, `/v1/credentials`                                             | [Secrets and database users](#secrets-and-credentials)        |
+| `/v1/result`                                                                 | [The attempt's result](#results)                              |
+| `/v1/events`                                                                 | [Changes in the project](#events)                             |
+| `/v1/self/events`, `/v1/self/hold`, `/v1/self/stop`                          | [The sandbox's own lifecycle](#sleep-and-wake)                |
+| `/v1/services/NAME`                                                          | [Private services](#private-services)                         |
+| `/v1/kms/NAME`                                                               | [KMS keys](#kms-keys)                                         |
+| `/v1/ca/NAME/…`                                                              | [Certificate authorities](#certificate-authorities)           |
+| `/v1/children…`                                                              | [Child sandboxes](#child-sandboxes)                           |
+| `/v1/api/PATH`                                                               | [The project API](#the-project-api)                           |
+| `/v1/kinds/KIND/…`                                                           | [Reconciling a kind](#reconciling-a-kind)                     |
+| `/v1/functions/…`, `/v1/calls/…`, `/v1/call-parts`                           | [Guest API: functions](/docs/reference/guest-api-functions)   |
+| `/v1/durables/CLASS/KEY…`, `/v1/storage/sql`, `/v1/storage/kv…`, `/v1/alarm` | [Guest API: durables](/docs/reference/guest-api-durables)     |
+| `/v1/ledgers…`                                                               | [Guest API: ledgers](/docs/reference/guest-api-ledgers)       |
+| `/v1/buckets…`, and every path outside `/v1` as S3                           | [Guest API: buckets](/docs/reference/guest-api-buckets)       |
 
 ## Conventions
 
@@ -44,8 +44,9 @@ From Python and TypeScript, the SDKs have functions for most routes: see [Python
   The tables name the exceptions.
 - Unknown query parameters and unknown fields get 400.
 - A `POST` whose fields are all optional still needs a body, `{}`.
-- Routes marked **ID** need an `x-capsid-request-id` header with a UUID that you make up.
+- Routes marked **ID** take an `x-capsid-request-id` header with a UUID that you make up.
   If you send a request again with the same ID, it takes effect only once.
+  Without the header, each request is a new one.
 - With `wait_ms`, a request waits for something new instead of returning at once.
   It waits up to 30 seconds, unless its section gives another limit.
   A longer time is shortened to the limit.
@@ -68,14 +69,23 @@ If you run untrusted code next to your own in one sandbox, the untrusted code ca
 
 `GET /v1/self` returns these fields:
 
-| Field                            | Meaning                                                                                       |
-| -------------------------------- | --------------------------------------------------------------------------------------------- |
-| `instance`, `attempt`, `node`    | The IDs of the instance, its current attempt, and the node it runs on                         |
-| `name`                           | The instance's name                                                                           |
-| `workload`, `replica`, `ordinal` | The workload's name, the replica as `NAME-ORDINAL`, and its number; `null` outside a workload |
-| `resources`, `egress`            | What the sandbox was started with                                                             |
-| `ledgers`                        | The ledgers it binds, each with `name` and `access`                                           |
-| `children`                       | Its budget for child sandboxes, or `null`                                                     |
+| Field                            | Meaning                                                                                         |
+| -------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `instance`, `attempt`, `node`    | The IDs of the instance, its current attempt, and the node it runs on                           |
+| `name`                           | The instance's name                                                                             |
+| `workload`, `replica`, `ordinal` | The workload's name, the replica as `NAME-ORDINAL`, and its number; `null` outside a workload   |
+| `address`                        | Its own address on its private network, if it provides a service                                |
+| `labels`                         | The `region` and `zone` labels of its node, if they're set                                      |
+| `resources`, `egress`            | What the sandbox was started with                                                               |
+| `ledgers`                        | The ledgers it binds, each with `name` and `access`, and a service's with `assign` and `reader` |
+| `volumes`                        | The volumes it mounts, each with `path`, `read_only`, and `replaced`                            |
+| `children`                       | Its budget for child sandboxes, or `null`                                                       |
+
+`replaced` is how many volumes the replica had at this path before, whose data is gone, as [`rebuild`](/docs/reference/manifest#volumes-that-start-empty) allows.
+It's 0 for the first one, and doesn't change while the volume exists.
+So write a file when your data is complete, and look for that file first.
+If it's missing, `replaced` says whether to begin with no data or to copy it from other replicas.
+They can use the number to [tell the new volume from the one before](/docs/guides/build-a-quorum-key-value-store#when-a-disk-is-lost).
 
 An audience has 1 to 256 bytes.
 A token or a certificate lasts 15 minutes by default.
@@ -85,13 +95,12 @@ You can ask for 10,000 to 3,600,000 milliseconds (10 seconds to 1 hour), unless 
 curl -s http://127.0.0.1:7377/v1/identity -d '{"audience": "sts.amazonaws.com"}'
 ```
 
-## Secrets, credentials, and brokers
+## Secrets and credentials
 
 | Route                  | Input                            | Returns                                                                                                             |
 | ---------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `POST /v1/secrets`     | Optionally `known` and `wait_ms` | `values`: the secrets bound to the sandbox, each with `value` in base64, and `held`, its `id` and `revision`        |
 | `POST /v1/credentials` | Optionally `wait_ms`             | `values`: the database users issued for the sandbox, by name, each with `username`, `password`, `url`, `expires_at` |
-| `GET /v1/brokers`      |                                  | The sandbox's broker routes, each with `name`, `url`, `upstream`, `methods`, `paths`, `usage`, and `remaining`      |
 
 Secrets are listed under the selector that the launch used, `NAME` or `NAME@REVISION`.
 To wait for a rotation, pass what you have in `known`.
@@ -132,11 +141,11 @@ It keeps events for a day, and at most the newest 100,000 of the cluster and 25,
 
 The guest agent answers the first two of these routes in the sandbox.
 
-| Route                 | Input                              | Returns                                                                       |
-| --------------------- | ---------------------------------- | ----------------------------------------------------------------------------- |
-| `GET /v1/self/events` | Optionally `after` and `wait_ms`   | The sandbox's own `events` after a sequence, and `next` to pass as `after`    |
-| `POST /v1/self/hold`  | `hold_ms`, 0 to 3,600,000 (1 hour) | `hold_ms`. The sandbox stays awake for that long; 0 ends the hold             |
-| `POST /v1/self/stop`  | No body                            | `reason`, `deadline_at`, and `answered`. Tells Capsid to stop the sandbox now |
+| Route                 | Input                              | Returns                                                                    |
+| --------------------- | ---------------------------------- | -------------------------------------------------------------------------- |
+| `GET /v1/self/events` | Optionally `after` and `wait_ms`   | The sandbox's own `events` after a sequence, and `next` to pass as `after` |
+| `POST /v1/self/hold`  | `hold_ms`, 0 to 3,600,000 (1 hour) | `hold_ms`. The sandbox stays awake for that long; 0 ends the hold          |
+| `POST /v1/self/stop`  | No body                            | `reason`, `stage`, and `deadline_at`. Tells Capsid to stop the sandbox now |
 
 An event has a `sequence`, numbered from 1 since the sandbox booted, and a `kind`:
 
@@ -180,6 +189,8 @@ It finishes or passes on its work, for example by releasing a ledger's claim, an
 Capsid stops the replica after that call, or at `deadline_at`.
 If no stop is pending, the status is 409.
 
+A replica with [shards that Capsid assigned](/docs/reference/guest-api-ledgers#the-shards-of-each-replica) loses these before it gets `stopping`, so it only has to follow its list.
+
 ## Private services
 
 `GET /v1/services/NAME` returns a service that the sandbox may call.
@@ -189,11 +200,24 @@ To wait for a change, pass the `version` you have as `after`, with `wait_ms`.
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `name`, `address` | The service's name and its private address                                                                                                                                                         |
 | `ports`           | The ports that the sandbox may call                                                                                                                                                                |
-| `ready`           | How many backends are ready                                                                                                                                                                        |
-| `wakes`           | True if no backend is ready, but a call would wait for one to wake or start                                                                                                                        |
-| `ordinals`        | The replicas of a service with [ordinal names](/docs/reference/private-network#reach-one-replica), each with its `ordinal`, `address`, and `ready`                                                 |
-| `holder`          | For a service with a [holder name](/docs/reference/private-network#reach-the-replica-that-writes): its `address`, whether a `ready` backend holds the ledger's claim, and that backend's `ordinal` |
+| `ready`           | How many replicas take calls to the service's name                                                                                                                                                 |
+| `wakes`           | True if no replica is ready, but a call would wait for one to wake or start                                                                                                                        |
+| `replicas`        | Every replica that runs, in the fields below                                                                                                                                                       |
+| `holder`          | For a service with a [holder name](/docs/reference/private-network#reach-the-replica-that-writes): the name's `address`, and as `replica` the own address of the one that holds the ledger's claim |
 | `version`         | Changes when any other field does                                                                                                                                                                  |
+
+Each of the `replicas` has:
+
+| Field     | Meaning                                                                                                                                                       |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ordinal` | Its number in the workload; absent for a sandbox outside a workload                                                                                           |
+| `address` | Its [own address](/docs/reference/private-network#reach-one-replica)                                                                                          |
+| `state`   | `serving`, `starting` for the new instance of an update that doesn't serve, or `stopping` for one that's about to stop, such as the old instance of an update |
+| `ready`   | Whether it passes its readiness check                                                                                                                         |
+| `labels`  | The `region` and `zone` labels of its node, if they're set                                                                                                    |
+
+The list can be seconds old and is a hint.
+Don't use it to decide who may write: only a ledger's [claim](/docs/concepts/ledgers) does that.
 
 ## KMS keys
 
@@ -328,8 +352,8 @@ These routes need no grant.
 
 ## Limits
 
-| What                                                   | Limit                                  |
-| ------------------------------------------------------ | -------------------------------------- |
-| Connections of one sandbox to the guest API            | 16 at a time, with one request on each |
-| The body of a request, unless a section says otherwise | 64 KiB                                 |
-| A result                                               | 1 MiB                                  |
+| What                                                   | Limit                                                        |
+| ------------------------------------------------------ | ------------------------------------------------------------ |
+| Connections of one sandbox to the guest API            | 256 at a time, with one request on each, and the others wait |
+| The body of a request, unless a section says otherwise | 64 KiB                                                       |
+| A result                                               | 1 MiB                                                        |

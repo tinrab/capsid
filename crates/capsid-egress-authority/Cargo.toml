@@ -1,0 +1,32 @@
+[package]
+name = "capsid-egress-authority"
+description = "The local service through which the network helpers of a Capsid worker ask the leader what their sandboxes may reach."
+version = "0.1.0-alpha.7"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/capsid-egress-authority"
+license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "egress", "authority"]
+categories = ["network-programming"]
+include.workspace = true
+
+[dependencies]
+capsid-cluster-protocol.workspace = true
+capsid-core.workspace = true
+capsid-egress.workspace = true
+capsid-error.workspace = true
+capsid-host.workspace = true
+capsid-membership.workspace = true
+capsid-model.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["server", "http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+zeroize.workspace = true
+
+[lints]
+workspace = true

@@ -57,7 +57,7 @@ What's already running keeps running, with [some exceptions](/docs/architecture/
 This is also why two controllers are worse than one: both have to run, so there are twice as many hosts whose loss stops you.
 Run one, or three.
 
-If the others aren't coming back, one controller can continue alone, from [its own disk](/docs/guides/recover-a-cluster#rebuild-from-one-controller) or from [a snapshot](/docs/guides/back-up-the-controllers).
+If the others aren't coming back, one controller can continue alone, from [its own disk](/docs/guides/recover-a-cluster#rebuild-from-one-controller) or from [a backup](/docs/guides/back-up-a-cluster#restore-with-the-hosts-that-are-left).
 A rebuild applies the rest of the controller's log, also the entries that it doesn't know to be agreed on, because a client may have been told that they were.
 Then it starts another log, with this controller as the only voter.
 

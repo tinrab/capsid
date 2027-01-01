@@ -2,9 +2,29 @@
 // host's runtime gives them. A script imports only types from here, so its
 // bundle carries nothing of this package.
 
-import type { Appended, SnapshotObject, SnapshotRef, Tail, Writer } from './generated/api.ts';
+import type {
+  Appended,
+  Claimed,
+  LedgerEnd,
+  LedgerShardList,
+  SnapshotObject,
+  SnapshotRef,
+  Tail,
+  Trimmed,
+  Writer,
+} from './generated/api.ts';
 
-export type { Appended, SnapshotObject, SnapshotRef, Tail as LedgerTail, Writer };
+export type {
+  Appended,
+  Claimed,
+  LedgerEnd,
+  LedgerShardList,
+  SnapshotObject,
+  SnapshotRef,
+  Tail as LedgerTail,
+  Trimmed,
+  Writer,
+};
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
@@ -171,7 +191,7 @@ export interface LedgerEntry {
   index: number;
   generation: number;
   epoch: number;
-  kind: 'data' | 'claim' | 'release';
+  kind: 'data' | 'claim' | 'release' | 'end';
   writer: Writer;
   request_id: string;
   committed_at: number;
@@ -182,34 +202,33 @@ export interface LedgerEntry {
 export interface LedgerPage {
   next: number;
   tail: number;
-  // Set when the read started below the trim point.
-  snapshot: SnapshotRef | null;
+  generation: number;
+  // Set when the first entry asked for is gone: the snapshot that has what it
+  // did. The page then has no entries.
+  trimmed: SnapshotRef | null;
+  // Set once the shard ended: nothing comes after that index.
+  ended: LedgerEnd | null;
   entries: LedgerEntry[];
 }
 
-// A ledger that `[ledgers]` binds. The binding keeps no epoch, since every
-// invocation shares it: a write under a claim names the epoch the claim
-// answered.
+// The first shard of a ledger that `[ledgers]` binds, the only one of most
+// ledgers. The binding keeps no epoch, since every invocation shares it: a
+// write under a claim names the epoch the claim answered.
 export interface Ledger {
+  // Another shard of the ledger.
+  shard(number: number): Ledger;
+  // The shards that changed after a version, or all of them.
+  shards(options?: { after?: number; waitMs?: number }): Promise<LedgerShardList>;
   append(
-    entries: Data | Data[],
+    entry: Data,
     options?: { epoch?: number; expectNext?: number; requestId?: string },
   ): Promise<Appended>;
   read(options?: { from?: number; limit?: number; waitMs?: number }): Promise<LedgerPage>;
-  follow(options?: { from?: number }): AsyncIterable<LedgerEntry | { snapshot: SnapshotRef }>;
-  tail(options?: { linearizable?: boolean }): Promise<Tail>;
-  claim(options?: {
-    expectNext?: number;
-    requestId?: string;
-  }): Promise<{ epoch: number; index: number }>;
-  release(options: {
-    epoch: number;
-    requestId?: string;
-  }): Promise<{ epoch: number; index: number }>;
-  trim(
-    through: number,
-    options?: { epoch?: number; requestId?: string },
-  ): Promise<{ first: number }>;
+  follow(options?: { from?: number }): AsyncIterable<LedgerEntry | { trimmed: SnapshotRef }>;
+  tail(): Promise<Tail>;
+  claim(options?: { expectNext?: number; requestId?: string; data?: string }): Promise<Claimed>;
+  release(options: { epoch: number; requestId?: string }): Promise<Claimed>;
+  trim(through: number, options?: { epoch?: number }): Promise<Trimmed>;
   putSnapshot(
     index: number,
     data: Data,
@@ -293,7 +312,6 @@ export interface CapsidEnv {
   CAPSID: ProjectApi;
   // Set when the script has a `[sandboxes]` budget.
   SANDBOXES?: Sandboxes;
-  CAPSID_BROKER_URL?: string;
 }
 
 export interface AlarmInfo {

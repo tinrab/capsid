@@ -1,18 +1,22 @@
 ---
-title: Run a browser for an agent
-description: Start Chromium in a Capsid sandbox, drive it with Playwright code or browser-use, sign in on its screen, and copy it with the sign-in.
+title: Run a browser for an AI agent
+description: Run Chromium in a VM for an AI agent, drive it with Playwright, browser-use, or Puppeteer over CDP, sign in on its screen, and copy it.
 ---
 
-In this guide, you start a browser in a sandbox of its own and drive it from code.
-You sign in to a site yourself on the browser's screen, so that the agent never sees the password.
-Then you copy the browser, and each copy is signed in too.
+An agent that works on websites needs a browser, with a place where it's signed in and a way for you to watch it.
+In this guide, you start Chromium in a sandbox, which is a small VM that Capsid runs on a Linux host of yours, and drive it from code.
+The code can be a few lines of Playwright that a model writes, or a library such as browser-use that connects over the DevTools protocol (CDP).
 
-If you only need the text of many pages, [a swarm of headless browsers](/docs/guides/crawl-with-a-browser-swarm) is simpler.
+You sign in to a site yourself on the browser's screen, so that the agent never sees the password.
+Then you copy the browser, and each copy is signed in too, so several agents can work at once.
+
+If you only need the text of many pages, [a swarm of headless browsers](/docs/guides/crawl-websites-with-many-browsers) is simpler.
 
 ## Before you start
 
-- The `capsid` command, [connected to a host](/docs/guides/use-capsid-from-another-machine) that has KVM, or [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) and a daemon that runs as root.
-- 25 GiB of free disk on the host, and 6 GiB of memory for a browser and two copies of it.
+- A [host with Capsid](/docs/installation) that has KVM, or [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) and a daemon that runs as root.
+- The `capsid` command, there or [on your machine](/docs/guides/use-capsid-from-another-machine).
+- 40 GiB of free disk on the host, and 6 GiB of memory for a browser and two copies of it.
 - For the part with browser-use, Python 3.12 or later with `venv` on your machine and an API key for a model.
 
 ## Build the image
@@ -21,8 +25,9 @@ If you only need the text of many pages, [a swarm of headless browsers](/docs/gu
 capsid browser build
 ```
 
-This builds an image named `browser` in your project, with Chromium from Debian, a screen, and Playwright.
-The build takes about 5 minutes.
+An [image](/docs/concepts/images) is the files that a sandbox starts with.
+This one gets the name `browser` and has Chromium from Debian, a screen, and Playwright.
+The build takes about 5 minutes, and every browser that you start later uses its result.
 Build it again every few weeks, because that's how Chromium gets its security updates.
 
 ## Start a browser
@@ -36,7 +41,8 @@ capsid screen reader
 Press Ctrl+C in the terminal to close it.
 
 The browser is an ordinary sandbox, so `capsid ps`, `exec`, `cp`, and `stop` work with it.
-It [sleeps](/docs/guides/let-idle-sandboxes-sleep) after 10 idle minutes, and every command below wakes it.
+After 10 idle minutes it [sleeps](/docs/guides/let-idle-sandboxes-sleep): Capsid saves its memory to disk and frees it on the host.
+Every command below wakes it, with its tabs as they were.
 
 ## Drive the browser with code
 
@@ -72,11 +78,22 @@ capsid browser run reader --code 'return page.locator("body").ariaSnapshot();'
 `--screenshot page.png` also writes a picture of the screen.
 [The reference](/docs/reference/browser#code) lists what else the code can use.
 
+If a page asks something with `confirm` or `prompt` while your code runs, the answer is no, and `log` has the question.
+To say yes, listen for it before the click:
+
+```sh
+capsid browser run reader --code '
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Delete" }).click();
+'
+```
+
 What a page downloads is in `/home/browser/Downloads`, and `capsid cp reader:/home/browser/Downloads .` copies it to your machine.
 
 ## Connect browser-use
 
-Tools that speak the DevTools protocol connect through a port on your machine:
+Libraries such as browser-use, Playwright, and Puppeteer can control a browser that runs elsewhere, over Chromium's DevTools protocol.
+This command forwards a port of your machine to it:
 
 ```sh
 capsid browser connect reader
@@ -86,7 +103,8 @@ capsid browser connect reader
 http://127.0.0.1:9222
 ```
 
-Leave it running, and start an agent in another terminal:
+Leave it running.
+In another terminal, install browser-use, and set the key of your model in place of `KEY`:
 
 ```sh
 python3 -m venv venv
@@ -94,6 +112,8 @@ python3 -m venv venv
 pip install browser-use
 export ANTHROPIC_API_KEY=KEY
 ```
+
+This agent gets one task and up to 20 steps for it:
 
 ```python title="agent.py"
 import asyncio
@@ -122,10 +142,27 @@ With `capsid screen reader` in a third terminal, you see what the agent does, an
 
 Playwright connects with `chromium.connectOverCDP(url)`, Puppeteer with `puppeteer.connect({ browserURL: url })`, and Playwright MCP with `--cdp-endpoint`.
 
-To drive the browser from a machine without `capsid`, such as a server of your app, use a link to its DevTools instead of `capsid browser connect`.
-The project needs a [route to its screens](/docs/guides/give-a-sandbox-a-screen#share-the-screens):
+### From a machine without `capsid`
+
+A server of your app, for example, can use a link to the browser's DevTools instead of `capsid browser connect`.
+Links need two things that you set up once.
+An **edge** is a host that accepts HTTP requests from outside, and a [route](/docs/concepts/routes) is the host name at which it serves something, here the screens and the DevTools of your browsers.
+
+If no edge runs yet, start one on your host.
+It needs port 443 free, a DNS record that points `screens.acme.example` at the host, and [certificates](/docs/guides/serve-routes-over-https), here from Let's Encrypt:
 
 ```sh
+sudo capsid install --edge 0.0.0.0:443 --edge-acme
+capsid certificate acme put \
+  --directory https://acme-v02.api.letsencrypt.org/directory \
+  --contact ops@example.com --agree-terms
+```
+
+`capsid install` replaces the daemon's flags, so [pass the ones it had](/docs/guides/change-the-daemons-flags) too.
+Then make the route, and a link that works for 8 hours:
+
+```sh
+capsid route put screens --host screens.acme.example --screens --access people
 capsid link create reader --devtools --ttl 8h
 ```
 
@@ -134,9 +171,12 @@ wss://screens.acme.example/reader/devtools?link=…
 ```
 
 Pass it to browser-use as `cdp_url`, to Playwright's `connectOverCDP`, to Puppeteer as `browserWSEndpoint`, or to Playwright MCP as `--cdp-endpoint`.
-It wakes the browser if that sleeps, and keeps it awake while the program is connected.
+Whoever has the link controls the browser until the link ends.
+The link wakes the browser if that sleeps, and keeps it awake while the program is connected.
 
-The agent can also run next to the browser, in the same sandbox: see [Run a browser agent as a job](/docs/guides/run-a-browser-agent-as-a-job).
+### In the browser's sandbox
+
+The agent can also run next to the browser, so that nothing of yours has to stay open: see [Run a browser-use agent as a job](/docs/guides/run-browser-use-as-a-job).
 
 ## Sign in for the agent
 
@@ -150,7 +190,8 @@ capsid screen reader
 Type your name and password on the screen.
 The agent's code runs in the same browser and is signed in from then on.
 
-For someone else to sign in, send them a link to the screen: `capsid link create reader --control`.
+For someone else to sign in, send them a link to the screen, with `capsid link create reader --control`.
+It needs [the same route](#from-a-machine-without-capsid) as a link to the DevTools.
 
 An agent can ask for it, and wait for you:
 
@@ -161,7 +202,8 @@ capsid browser ask reader "Please sign in to Hacker News."
 The question shows on the screen with a **Done** button.
 The command returns when you click it, and fails if you don't within 5 minutes.
 
-To keep the sign-in for later browsers, or to have the agent type a password that it can't read, see [Keep a browser signed in](/docs/guides/keep-a-browser-signed-in).
+The sign-in lasts as long as this browser, also while it sleeps.
+To keep it for browsers that you start later, or to have the agent type a password that it can't read, see [Keep an agent's browser signed in to websites](/docs/guides/keep-a-browser-signed-in).
 
 ## Record the screen
 
@@ -184,8 +226,9 @@ There is one MP4 file for each time that the browser was awake.
 
 ## Copy the browser
 
-A checkpoint has the browser with its tabs, its sign-ins, and what you typed into forms.
-Start two copies from one:
+A [checkpoint](/docs/concepts/checkpoints) is a running sandbox saved to disk with its memory, and a fork is a new sandbox that continues from there.
+So a fork of a browser has its tabs, its sign-ins, and what you typed into forms.
+Save `reader`, and start two copies:
 
 ```sh
 capsid checkpoint create reader --name signed-in --keep-running
@@ -209,15 +252,16 @@ capsid checkpoint rm signed-in
 for browser in reader reader-a reader-b recorded; do
   capsid stop $browser && capsid rm $browser
 done
+capsid image rm browser --yes
 rm -r agent.py recordings venv
 ```
 
-The image `browser` stays until `capsid image prune --all`, which removes every image that nothing uses.
+If you made the route, remove it with `capsid route rm screens`, and install the daemon again without `--edge` and `--edge-acme`.
 
 ## Next
 
-- [Keep a browser signed in](/docs/guides/keep-a-browser-signed-in): profiles, passwords from secrets, and a list of allowed sites.
-- [Put a browser in your app](/docs/guides/put-a-browser-in-your-app): show the screen to your users while an agent works.
+- [Keep an agent's browser signed in to websites](/docs/guides/keep-a-browser-signed-in): profiles, passwords from secrets, and a list of allowed sites.
+- [Embed a live browser in your web app](/docs/guides/embed-a-browser-in-your-app): show the screen to your users while an agent works.
 - [Fill in a web form for every row of a CSV file](/docs/guides/fill-in-a-form-for-every-row): copies of one signed-in browser, several at a time.
 - [Browser](/docs/reference/browser): the image, what code can use, and the limits.
-- [Connect an agent over MCP](/docs/guides/connect-an-agent-over-mcp#give-it-a-network-and-a-browser): give an agent browsers as tools.
+- [Connect a coding agent to Capsid over MCP](/docs/guides/connect-an-agent-over-mcp#give-it-a-network-and-a-browser): give an agent browsers as tools.

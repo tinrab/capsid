@@ -21,6 +21,7 @@ The code decides what is true, not the page, an older page, or memory.
   If you can't run it, build it from the code that prints it, field by field.
 - Each fact has one page that explains it in full.
   Other pages say the part they need in a sentence and link to it.
+  A guide says everything that its reader needs, also if another guide says it too.
 
 | Fact                                            | Its page                                      |
 | ----------------------------------------------- | --------------------------------------------- |
@@ -131,12 +132,33 @@ In `(start)/concepts`, 300 to 800 words.
 ### Guides: how do I get this result?
 
 In `guides`, as long as the result needs.
-The title starts with a verb and names the result: "Run a database that survives restarts".
+Most readers come from a search engine, open one guide, and have never seen Capsid.
+
+**The title** starts with a verb and names the result in the words that such a reader would search for.
+It names the tools they know, such as SQLite, Playwright, or AWS, and no Capsid word that they don't.
+
+| Don't write                       | Write                                                |
+| --------------------------------- | ---------------------------------------------------- |
+| Build a database on a ledger      | Build a replicated SQLite database in Python         |
+| Build a database without a leader | Build a key-value store with quorum reads and writes |
+| Test on a GPU you don't have      | Run CUDA tests on a remote GPU                       |
+| Go back to an earlier image       | Roll back an image to an earlier version             |
+
+**A guide is complete.**
+It starts in an empty directory and ends with the result, and a reader needs no other page to follow it.
+
+- It never starts with "do this other guide first".
+  If two guides need the same program, set-up, or explanation, both have it.
+  Only the set-up of a host or a cluster is a link.
+- Every file that the reader saves is in the page, whole.
+  Nobody has to clone the repository.
+- It explains each Capsid word in a sentence where it first uses it, and links it for those who want more.
+- It says why, not only what: what the program would get wrong without this step.
 
 1. The result, in one or two sentences.
 2. **Before you start**: what the steps need.
-   Name the runtime, the number of hosts, tools, images, secrets, the role, an edge or a network API, and whether the reader needs a checkout of the repository.
-   Leave out what every guide needs, a running daemon.
+   Name the runtime, the number of hosts, tools, images, secrets, the role, and an edge or a network API.
+   Start with the host that runs Capsid, and link the installation, since many readers come from a search engine and have neither.
 3. The steps, each under a heading that says what the reader does.
    Each has a command or a file, the output to expect, and what to look at in it.
 4. **Clean up**: commands that remove everything the guide made, in an order that works.
@@ -221,6 +243,18 @@ Link a page once in a section.
 - Long commands break with `\` and an indent of two spaces.
 - Comments in code say what the next line can't.
 
+**Programs from `examples/`.**
+A program that the suites test is in `examples/`, and a page shows it from there, so the two can't differ:
+
+```mdx
+<include cwd lang="python" meta='title="sql.py"'>
+    ../../examples/databases/sql.py
+</include>
+```
+
+The path starts at `www/docs`.
+A block that is taller than the screen scrolls, and its button copies all of it, so show a whole program once, and then explain its parts with excerpts of a few lines.
+
 **Placeholders and example values.**
 A placeholder is in capitals and names the thing, and the text before it says where the value comes from.
 
@@ -255,14 +289,21 @@ A guide in the shape above:
 
 ````mdx
 ---
-title: Schedule a cron job
-description: Run an image on a cron schedule, with a time limit and retries.
+title: Schedule cron jobs
+description: Run a Docker image on a cron schedule on your own server, with a time limit and retries.
 ---
 
-In this guide, you run a command every night at three.
-Each run starts the same sandbox again, has ten minutes, and is tried again if it fails.
+In this guide, a command from a Docker image runs on your own Linux host every night at three, in a small VM.
+It may take ten minutes, and runs again if it fails.
+
+## Before you start
+
+You need a Linux host with [Capsid](/docs/installation).
+Run the commands there in a root shell, which `sudo -i` opens.
 
 ## Write the job
+
+A [job](/docs/concepts/jobs) is a program that runs until it's done, and a file describes it:
 
 ```toml title="nightly.toml"
 name = "nightly"
@@ -298,11 +339,9 @@ capsid workload rm nightly
 
 ## Next
 
-- [Run a batch of jobs](/docs/guides/run-a-batch-of-jobs)
+- [Run a batch of jobs in parallel](/docs/guides/run-a-batch-of-jobs)
 - [`[job]` in the manifest](/docs/reference/manifest#jobs)
 ````
-
-It has no **Before you start**, because it needs nothing but a daemon.
 
 A concept starts like this:
 

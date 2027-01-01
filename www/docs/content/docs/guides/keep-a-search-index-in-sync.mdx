@@ -1,0 +1,353 @@
+---
+title: Keep a search index in sync with a database
+description: Build a full-text search service in Python that follows every change of a database, without dual writes or a message queue, and never misses one after a crash.
+---
+
+An application that stores a product in its database and then in a search index has two copies of it, and sooner or later they differ.
+It can crash between the two writes, or two requests can arrive at the index in another order than at the database.
+Nobody notices, until a search returns a product that was deleted long ago.
+
+The way out is to write only to the database, and to let the index follow the database's own list of changes.
+That's called **change data capture**, and it usually takes a log reader such as Debezium and a queue such as Kafka.
+In this guide, you need neither.
+You build a small key-value store, and beside it a full-text search service that reads each change from the same log as the store's own copies.
+A write shows up in the search some milliseconds later, and a service that was stopped for an hour continues where it was.
+
+A cache, a feed of changes, or a table of totals works the same way.
+
+## Before you start
+
+- A Linux host with [Capsid](/docs/installation).
+  All steps work on one host, but the store survives the loss of a host only on a cluster with [three of them](/docs/guides/add-workers).
+- 5 vCPUs and 2 GiB of free memory, and 4 GiB of memory and 40 GiB of disk while the image is built.
+
+Run the commands on the host in a root shell, which `sudo -i` opens, and in a new directory:
+
+```sh
+mkdir catalog && cd catalog
+```
+
+If the host has no KVM, as is the case for many rented VMs, add the line `runtime = "gvisor"` below `kind` in both manifests.
+The programs then run in [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) instead of VMs.
+
+## How the two fit together
+
+The store writes each change into a **ledger**: a list of entries that Capsid keeps on the disks of up to three hosts, and that never changes its order.
+An entry here is JSON, such as `{"op": "put", "key": "mug", "value": "a mug for tea"}`.
+
+```mermaid
+flowchart LR
+  app[Application] -->|PUT, DELETE| store[Store]
+  store -->|append| ledger[(Ledger)]
+  ledger -->|read| store
+  ledger -->|read| search[Search service]
+  app -->|GET /search| search
+```
+
+The store runs as three copies, its **replicas**, which keep all keys in memory.
+One of them appends the changes, and all of them read the ledger and apply every entry.
+The search service is one more reader.
+It applies the same entries to an index in place of a dictionary, so it has to end up with the same data.
+
+The store doesn't know the search service, and you can add one, or three others, to a store that already has data.
+
+## Write the store
+
+Save this as `store.py`:
+
+<include cwd lang="python" meta='title="store.py"'>
+  ../../examples/databases/store.py
+</include>
+
+This is a complete replicated store, and [Find consistency bugs in a distributed database](/docs/guides/find-consistency-bugs-in-a-database) explains how it came to be.
+For the index, two places matter:
+
+- `write` appends a change with `propose`, and `apply` has the three kinds of changes: `put` replaces a value, `add` adds to its end, and `delete` removes the key.
+  A follower has to understand all of them.
+- `snapshot` returns all keys with their values.
+  Capsid stores one every 1,000 entries, and the older entries are then removed, so the ledger stays small.
+  A follower that starts late begins with such a snapshot.
+
+## Write the search service
+
+It keeps the values in SQLite, which has full-text search built in.
+Save this as `search.py`:
+
+<include cwd lang="python" meta='title="search.py"'>
+  ../../examples/databases/search.py
+</include>
+
+`capsidpy.Reader` reads the ledger, and calls `apply` with new entries and `restore` with a snapshot.
+It asks `positions` at the start, to continue after the last entry that the index has.
+Two details in the program decide whether the index stays correct.
+
+**The position changes with the data.**
+`moving` is a transaction around both:
+
+```python
+with self.moving(shard, index):
+    for entry in entries:
+        change = entry.json()
+        values = {name: change[name] for name in ("key", "value")}
+        self.db.execute(CHANGES[change["op"]], values)
+```
+
+If the position was stored first, a crash right after it would skip the entries.
+If it was stored later, a crash before it would apply them twice, and an `add` would be in the value two times.
+In one transaction, neither can happen.
+
+**A snapshot replaces everything.**
+`restore` first deletes what the index has:
+
+```python
+self.db.execute(
+    "DELETE FROM docs WHERE key >= :from AND (:to IS NULL OR key < :to)",
+    keys,
+)
+self.db.executemany(CHANGES["put"], items)
+```
+
+The `DELETE` is easy to forget.
+A snapshot has only the keys that exist, so a key that was deleted while the service was far behind would stay in the results forever.
+
+The condition is for stores that divide their keys over several lists, each with a range, such as the [sharded key-value store](/docs/guides/build-a-sharded-key-value-store).
+The store here has one list, so `keys` is the range of all.
+
+## Build the image
+
+One image has both programs:
+
+```dockerfile title="Dockerfile"
+FROM docker.io/library/python:3.13-alpine
+RUN pip install --no-cache-dir capsidpy
+COPY store.py search.py /app/
+```
+
+```sh
+capsid build . -t catalog
+```
+
+`capsidpy` is the Python package for programs that run on Capsid.
+`capsid build` runs the Dockerfile in a VM of its own on the host, so you need no Docker.
+
+## Deploy the store
+
+A **manifest** describes a service for Capsid:
+
+```toml title="store.toml"
+name = "store"
+kind = "service"
+image = "catalog"
+replicas = 3
+restart = "on_failure"
+egress = "none"
+argv = ["python", "/app/store.py"]
+ledgers = [{ name = "store", access = "append", assign = true }]
+
+[resources]
+vcpus = 1
+memory_mib = 256
+writable_mib = 64
+
+[readiness]
+kind = "http"
+port = 8080
+path = "/health"
+
+[private_network]
+network = "store"
+provide = ["store:8080"]
+allow = ["store:8080"]
+```
+
+With `assign = true`, Capsid decides which replica may append, and picks another one when that one fails.
+The replicas, and whatever else joins the **private network**, reach the store as `store:8080`.
+The name `holder.store` leads to the replica that appends, and the others forward writes there.
+
+```sh
+capsid ledger create store
+capsid network create store --service store:8080 --service search:8080 \
+  --holder store=store
+capsid deploy store.toml
+```
+
+## Deploy the search service
+
+```toml title="search.toml"
+name = "search"
+kind = "service"
+image = "catalog"
+restart = "on_failure"
+egress = "none"
+argv = ["python", "/app/search.py"]
+ledgers = [{ name = "store", access = "read", reader = "search" }]
+
+[resources]
+vcpus = 1
+memory_mib = 256
+writable_mib = 1024
+
+[readiness]
+kind = "http"
+port = 8080
+path = "/health"
+
+[private_network]
+network = "store"
+provide = ["search:8080"]
+```
+
+- `access = "read"` means that the service can't write to the store's ledger.
+- `reader = "search"` makes it a **named reader**: the ledger knows how far it has read, and keeps the entries that it still needs.
+
+```sh
+capsid deploy search.toml
+```
+
+## Write and search
+
+Only sandboxes on the network reach the two services, so start one with `curl`, in the place of your application:
+
+```sh
+capsid run -d --name client --network store \
+  --allow-service store:8080 --allow-service search:8080 \
+  docker.io/curlimages/curl:8.17.0 -- sleep infinity
+```
+
+These functions run `curl` in it:
+
+```sh
+ask() { capsid exec client -- curl -s -w '\n' "$@"; }
+put() { ask -X PUT -d "$2" http://store:8080/kv/$1; }
+```
+
+`capsid exec` prints a line with the ID of each request first, which is left out below.
+
+Write three keys to the store, and search for a word in the values:
+
+```sh
+put tea "green tea from a small farm"
+put coffee "dark coffee, no sugar"
+put mug "a mug for tea or coffee"
+ask 'http://search:8080/search?q=tea'
+```
+
+```txt
+[{"key": "tea", "text": "green [tea] from a small farm"}, {"key": "mug", "text": "a mug for [tea] or coffee"}]
+```
+
+Delete one from the store, and search again:
+
+```sh
+ask -X DELETE http://store:8080/kv/tea
+ask 'http://search:8080/search?q=tea'
+```
+
+```txt
+[{"key": "mug", "text": "a mug for [tea] or coffee"}]
+```
+
+## Stop the index for a while
+
+Stop the service, and keep writing to the store:
+
+```sh
+capsid scale search --replicas 0
+put milk "milk for tea"
+put bread "bread with butter"
+sleep 3
+capsid ledger inspect store
+```
+
+```txt
+…
+readers:
+  -
+    behind: 2
+    name: search
+    workload: search
+…
+```
+
+The store works as before, and its ledger keeps the two entries for the reader, even if it removes older ones in the meantime.
+
+Start the service again, and search after some seconds:
+
+```sh
+capsid scale search --replicas 1
+sleep 10
+ask 'http://search:8080/search?q=tea'
+```
+
+```txt
+[{"key": "milk", "text": "milk for [tea]"}, {"key": "mug", "text": "a mug for [tea] or coffee"}]
+```
+
+The service started in a new VM without a file, so it read the ledger from the beginning.
+After a crash, it finds its file, and reads only what it missed.
+
+A service that never comes back can't fill the disks.
+The ledger keeps up to 256 MiB for its readers, or the size that you give with [`capsid ledger set --hold`](/docs/reference/cli/durables-and-ledgers#capsid-ledger-set).
+Beyond that, it removes what the reader hasn't read, and the service begins with the newest snapshot.
+
+## Check that it misses nothing
+
+`capsid check` uses the store with eight clients, and breaks its replicas and the index while they write.
+After the last write, it compares every key of the two:
+
+```sh
+capsid check run store:8080 --follower search:8080 --for 1m
+```
+
+```txt
+seed 5
+step 1: take_claim of holder, replica 2
+step 2: api_delay of holder, replica 1
+step 3: kill of follower
+reading every key from every replica
+comparing the follower with the database
+seed 5: pass
+pass: no violation in 3216 operations with 3 faults
+seed 5, 47 s, 8 clients, 30 keys, 2250 ok, 697 refused, 269 unknown
+the follower had all 30 keys 0.7 s after the last write
+```
+
+The index has a minute to catch up.
+If a key differs after that, the check fails and shows both values.
+For the comparison, `search.py` answers `GET /kv/KEY` with the value as the index has it.
+
+To see it fail, move the `INSERT OR REPLACE INTO positions` in `moving` into a transaction of its own before the `yield`, build and deploy again, and repeat the check.
+
+## What the index can't do
+
+A search can miss a write that the client made a moment ago.
+Where a user has to see their own change at once, read it from the store.
+
+The index also can't refuse a write, because it hears of it only afterwards.
+A rule such as "this name is taken" belongs into the store.
+
+## Use it with your own database
+
+The follower works with every program that writes its changes to a ledger, and you choose the format of the entries.
+If your data is in PostgreSQL or another database that has its own log, a service on Capsid can read that instead, for example with PostgreSQL's logical replication.
+It then has to remember its position in the same transaction as the index, as here.
+
+## Clean up
+
+```sh
+capsid rm --force client
+capsid workload rm search
+capsid workload rm store
+capsid ledger rm store --yes
+capsid network rm store
+capsid image rm catalog --yes
+```
+
+This deletes the data.
+
+## Next
+
+- [Build a sharded key-value store in TypeScript](/docs/guides/build-a-sharded-key-value-store): a larger store that this index can follow too
+- [Find consistency bugs in a distributed database](/docs/guides/find-consistency-bugs-in-a-database): what else `capsid check` finds
+- `Reader` [in Python](/docs/reference/python-in-a-sandbox#readers) and [in TypeScript](/docs/reference/typescript-in-a-sandbox#readers)
+- [Named readers](/docs/reference/guest-api-ledgers#named-readers) over HTTP, for other languages

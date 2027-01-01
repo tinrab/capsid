@@ -1,0 +1,23 @@
+# Full-text search over the `kv` store, as a named reader of its ledger; search.py
+# describes how it follows the store.
+#
+# capsid deploy search.toml      # beside kv.toml
+# capsid exec INSTANCE -- curl -s 'http://localhost:8080/search?q=hello'
+name = "search"
+kind = "service"
+image = "database-examples"
+restart = "on_failure"
+egress = "none"
+argv = ["python", "/app/search.py"]
+environment = { SEARCH_LEDGER = "kv" }
+ledgers = [{ name = "kv", access = "read", reader = "search" }]
+
+[resources]
+vcpus = 1
+memory_mib = 256
+writable_mib = 256
+
+[readiness]
+kind = "http"
+port = 8080
+path = "/health"

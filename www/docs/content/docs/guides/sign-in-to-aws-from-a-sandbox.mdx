@@ -1,0 +1,353 @@
+---
+title: Sign in to AWS from a sandbox without a stored key
+description: Give a sandbox a short-lived OpenID Connect token that AWS exchanges for a role, so that no access key is stored in an image, a file, or a variable.
+---
+
+A program that uses S3 or another AWS service usually gets an access key, which works for whoever copies it until you delete it.
+In this guide, a program in a Capsid [sandbox](/docs/concepts) signs in to AWS without one.
+Capsid writes a token into the sandbox that says which sandbox it is, and AWS exchanges the token for temporary credentials of a role that you choose.
+The token is valid for 15 minutes, and Capsid replaces it while the sandbox runs.
+
+This is OpenID Connect federation, the way in which GitHub Actions signs in to AWS too.
+At the end, a service of your own checks the same kind of token.
+
+## Before you start
+
+You need:
+
+- a [host with Capsid](/docs/installation), or a cluster;
+- the daemon's [seal file](/docs/installation#install) or an open [keyring](/docs/concepts/secrets-and-identity#the-keyring), because the keys that sign the tokens are stored encrypted;
+- the role [`cluster-admin`](/docs/reference/roles#built-in-roles), which root on a controller always has;
+- an AWS account, and the `aws` command with the right to create identity providers and roles in IAM;
+- an S3 bucket, here `acme-reports`;
+- a public name with HTTPS, here `id.example.com`, where AWS can read two small files.
+  Any web server does.
+
+## Publish the public keys
+
+AWS has to check that a token is from your cluster and wasn't changed.
+It does that with the cluster's public keys, which it reads from the address that the token names as its issuer.
+Tell Capsid this address, and choose a readable name for the cluster, the **trust domain**:
+
+```sh
+capsid identity inspect
+capsid identity set --issuer https://id.example.com --trust-domain prod.example
+```
+
+The first command shows the settings that you replace.
+Write down `trust_domain`, a random ID, in case you want it back.
+The names of all sandboxes start with the trust domain, which doesn't have to exist in DNS.
+Both settings change the tokens of every sandbox in the cluster from their next renewal.
+
+There are two ways to answer at the address.
+
+### With a web server
+
+AWS asks for two documents.
+Write them into the directory that your web server serves at `https://id.example.com`, here `/srv/id`:
+
+```sh
+mkdir -p /srv/id/.well-known
+capsid identity discovery > /srv/id/.well-known/openid-configuration
+capsid identity jwks > /srv/id/.well-known/jwks.json
+curl https://id.example.com/.well-known/jwks.json
+```
+
+The first document says where the second one is, and the second has the public keys.
+Neither is secret.
+
+Capsid makes another signing key every 30 days, and has it in `jwks.json` an hour before it signs with it.
+So write that file again every half hour.
+If the file lacks the key that signed a token, AWS refuses the token:
+
+```txt title="/etc/cron.d/capsid-jwks"
+*/30 * * * * root /usr/local/bin/capsid identity jwks > /srv/id/jwks.new && mv /srv/id/jwks.new /srv/id/.well-known/jwks.json
+```
+
+The detour over `jwks.new` keeps the old file in place if the daemon doesn't answer.
+
+### With a route to Capsid's API
+
+If an [edge](/docs/concepts/routes) of your cluster already serves the API at a public name, such as `https://capsid.example.com`, AWS can read the documents from there.
+The API answers requests for them without a token, and they're always current.
+Name this address as the issuer, and leave out the web server and the cron job:
+
+```sh
+capsid identity set --issuer https://capsid.example.com
+```
+
+In the rest of this guide, `id.example.com` then stands for `capsid.example.com`.
+[Use Capsid from another machine](/docs/guides/use-capsid-from-another-machine#connect-through-a-route) shows how to make such a route.
+
+## Let AWS trust your cluster
+
+Register the address in your AWS account as an identity provider:
+
+```sh
+aws iam create-open-id-connect-provider --url https://id.example.com \
+  --client-id-list sts.amazonaws.com
+```
+
+`sts.amazonaws.com` is the **audience**, which names the service that a token is for.
+AWS refuses a token that was made for another one.
+
+## Create a role for the sandbox
+
+A trust policy says who may use the role.
+This one names a single sandbox, `uploader` in the [project](/docs/concepts/projects) `default`, which is where you work unless you name another.
+Put your account's number in place of `111122223333`:
+
+```json title="trust-policy.json"
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": { "Federated": "arn:aws:iam::111122223333:oidc-provider/id.example.com" },
+      "Action": "sts:AssumeRoleWithWebIdentity",
+      "Condition": {
+        "StringEquals": {
+          "id.example.com:aud": "sts.amazonaws.com",
+          "id.example.com:sub": "spiffe://prod.example/project/default/instance/uploader"
+        }
+      }
+    }
+  ]
+}
+```
+
+`sub` is the name that Capsid puts into the token.
+Without this condition, every sandbox in the cluster could use the role.
+
+A second policy says what the role may do, here only to write below `uploads/` in the bucket:
+
+```json title="permissions.json"
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::acme-reports/uploads/*"
+    }
+  ]
+}
+```
+
+```sh
+aws iam create-role --role-name uploader \
+  --assume-role-policy-document file://trust-policy.json
+aws iam put-role-policy --role-name uploader --policy-name uploads \
+  --policy-document file://permissions.json
+```
+
+## Sign in from the sandbox
+
+`--identity-token aws=sts.amazonaws.com` asks for a token with that audience, in the file `/run/capsid/identity/aws.jwt`.
+The file is there before the program starts.
+The `aws` command and the AWS SDKs find it, and the role, through two variables:
+
+```sh
+capsid run --rm --name uploader --egress public \
+  --identity-token aws=sts.amazonaws.com \
+  -e AWS_WEB_IDENTITY_TOKEN_FILE=/run/capsid/identity/aws.jwt \
+  -e AWS_ROLE_ARN=arn:aws:iam::111122223333:role/uploader \
+  -e AWS_REGION=us-east-1 \
+  docker.io/amazon/aws-cli:2.31.0 -- sts get-caller-identity
+```
+
+`--egress public` lets the sandbox reach the internet, which it can't by default.
+The sandbox has to be called `uploader`, since the trust policy names it.
+
+The answer has the role `uploader` in its `Arn`.
+To write a file to the bucket, run the same sandbox with another command:
+
+```sh
+capsid run --rm --name uploader --egress public \
+  --identity-token aws=sts.amazonaws.com \
+  -e AWS_WEB_IDENTITY_TOKEN_FILE=/run/capsid/identity/aws.jwt \
+  -e AWS_ROLE_ARN=arn:aws:iam::111122223333:role/uploader \
+  -e AWS_REGION=us-east-1 \
+  docker.io/amazon/aws-cli:2.31.0 -- \
+  s3 cp /etc/os-release s3://acme-reports/uploads/os-release
+```
+
+Your own program needs no code for the sign-in.
+An AWS SDK exchanges the token when it makes its first request, and reads the file again when the temporary credentials run out.
+
+If AWS answers that you aren't authorized to perform `sts:AssumeRoleWithWebIdentity`, [look at the token](#look-at-a-token) and compare its `sub` and `aud` with the trust policy.
+
+The steps on AWS follow its documentation and haven't been run.
+Capsid's own tests check the tokens with `capsid identity verify`.
+
+## Use it in a manifest
+
+What you deploy from a file has the same settings.
+This job uploads one file and ends:
+
+```toml title="uploader.toml"
+name = "uploader"
+kind = "job"
+image = "docker.io/amazon/aws-cli:2.31.0"
+argv = ["s3", "cp", "/etc/os-release", "s3://acme-reports/uploads/os-release"]
+egress = "public"
+
+[environment]
+AWS_WEB_IDENTITY_TOKEN_FILE = "/run/capsid/identity/aws.jwt"
+AWS_ROLE_ARN = "arn:aws:iam::111122223333:role/uploader"
+AWS_REGION = "us-east-1"
+
+[[identity.tokens]]
+name = "aws"
+audience = "sts.amazonaws.com"
+```
+
+Services and jobs are [workloads](/docs/concepts/workloads), and the name in their tokens ends differently:
+
+| What runs                         | The end of its name |
+| --------------------------------- | ------------------- |
+| A replica of a service, or a job  | `/workload/NAME`    |
+| A sandbox of a function           | `/function/NAME`    |
+| Anything else, as `capsid run` is | `/instance/NAME`    |
+
+All replicas of a service have the same name, so they can all use the role.
+
+Change the line with `sub` in `trust-policy.json` to the job's name, and update the role before you deploy:
+
+```json
+"id.example.com:sub": "spiffe://prod.example/project/default/workload/uploader"
+```
+
+```sh
+aws iam update-assume-role-policy --role-name uploader \
+  --policy-document file://trust-policy.json
+capsid deploy uploader.toml
+```
+
+## Look at a token
+
+Start a sandbox that stays, and let Capsid check its token:
+
+```sh
+capsid run -d --name uploader --identity-token aws=sts.amazonaws.com \
+  docker.io/library/alpine:3.22 -- sleep infinity
+capsid exec uploader -- cat /run/capsid/identity/aws.jwt \
+  | capsid identity verify --audience sts.amazonaws.com
+```
+
+```txt
+aud: sts.amazonaws.com
+capsid:
+  attempt: acd4d566-7cf1-4773-9b55-ddc9908232c4
+  instance: b692c214-f4d1-41c8-b177-bb8e7c807905
+  instance_name: uploader
+  node: 5d0c1c1e-3f0e-4a55-9a43-0f6f4f2b7f10
+  project: 00000000-0000-0000-0000-000000000001
+  project_path: default
+exp: 1796838372
+iat: 1796837472
+iss: https://id.example.com
+jti: 0d6e3a52-8f0c-4b1e-9a57-3c1f6d2e8b40
+nbf: 1796837472
+sub: spiffe://prod.example/project/default/instance/uploader
+```
+
+`sub` is the name that other services know the sandbox by, and `iss` the address of the keys.
+`capsid` has the details, such as the ID of the host in `node`.
+
+## Check a token in a service of your own
+
+A service outside Capsid can accept these tokens in place of an API key, and then it knows which sandbox calls.
+It needs a library for JSON Web Tokens that can verify `ES256`, and the address of the keys.
+In Python, PyJWT has both parts:
+
+```sh
+pip install 'pyjwt[crypto]'
+```
+
+```python title="check.py"
+import sys
+
+import jwt
+
+ISSUER = "https://id.example.com"
+AUDIENCE = "https://reports.example.com"
+ALLOWED = {"spiffe://prod.example/project/default/instance/uploader"}
+
+keys = jwt.PyJWKClient(f"{ISSUER}/.well-known/jwks.json")
+
+
+def caller(token):
+    claims = jwt.decode(
+        token,
+        keys.get_signing_key_from_jwt(token),
+        algorithms=["ES256"],
+        issuer=ISSUER,
+        audience=AUDIENCE,
+        leeway=60,
+    )
+    if claims["sub"] not in ALLOWED:
+        raise PermissionError(f"{claims['sub']} may not call this service")
+    return claims["sub"]
+
+
+print(caller(sys.stdin.read().strip()))
+```
+
+The audience is the name of your service, and the check of it matters.
+Without it, somebody who gets a token that was made for another service could use it at yours.
+`ALLOWED` is the list that the trust policy is for AWS.
+
+Start the sandbox again with a token for this audience, and check it:
+
+```sh
+capsid stop uploader && capsid rm uploader
+capsid run -d --name uploader --identity-token reports=https://reports.example.com \
+  docker.io/library/alpine:3.22 -- sleep infinity
+capsid exec uploader -- cat /run/capsid/identity/reports.jwt | python3 check.py
+```
+
+```txt
+spiffe://prod.example/project/default/instance/uploader
+```
+
+A program in the sandbox sends the token in a header, such as `Authorization: Bearer TOKEN`.
+It has to read the file for each request, because the token changes.
+
+Services that check each other with TLS can use a certificate instead.
+With `--identity-certificate`, the sandbox gets `certificate.pem`, `key.pem`, and `bundle.pem` in `/run/capsid/identity/`, with the same `spiffe://` name in the certificate.
+
+## When a token leaks
+
+You can't revoke a single token.
+It's valid for 15 minutes, or for up to an hour if you ask for that, and a stopped sandbox gets no more of them.
+Credentials that AWS has already given out stay valid until they expire, by default after an hour.
+
+If a signing key has leaked, replace it at once, and then write `jwks.json` again:
+
+```sh
+capsid identity rotate --now
+```
+
+## Clean up
+
+`TRUST_DOMAIN` is the ID that `capsid identity inspect` printed at the start:
+
+```sh
+capsid stop uploader && capsid rm uploader
+capsid workload rm uploader
+capsid identity set --issuer '' --trust-domain TRUST_DOMAIN
+aws iam delete-role-policy --role-name uploader --policy-name uploads
+aws iam delete-role --role-name uploader
+aws iam delete-open-id-connect-provider \
+  --open-id-connect-provider-arn arn:aws:iam::111122223333:oidc-provider/id.example.com
+```
+
+Leave out `capsid identity set` if other sandboxes use the tokens.
+Then remove `/etc/cron.d/capsid-jwks` and the directory `/srv/id`.
+
+## Next
+
+- [Secrets and identity](/docs/concepts/secrets-and-identity): when to use a token, and when a secret
+- [Issue TLS certificates for internal services](/docs/guides/issue-certificates-for-internal-services): certificates with names of your own
+- [Commands for identity](/docs/reference/cli/network-and-secrets#capsid-identity)

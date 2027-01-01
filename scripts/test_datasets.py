@@ -48,8 +48,7 @@ def main():
             return session.json("dataset", "inspect", name)["dataset"]["newest"]
 
         first, second = cluster.up()
-        for runtime in ["gvisor", "firecracker"]:
-            session.import_image(args.layout, "base", runtime=runtime)
+        session.import_image(args.layout, "base")
 
         # A model as Hugging Face keeps it: content, and links to it.
         model = root / "model"
@@ -165,6 +164,34 @@ def main():
         again = session.json("dataset", "get", "weights", fetched)
         assert again["fetched"] == 0 and again["kept"] == 1, again
         report.check("a VM reads a version and writes the next one, which downloads")
+
+        # More names than one block of a directory holds, and the same content
+        # under two of them.
+        tree = root / "tree"
+        (tree / "many").mkdir(parents=True)
+        for number in range(500):
+            (tree / "many" / f"file-{number}").write_text(f"{number}\n")
+        for name in ("one", "two"):
+            (tree / name).write_text("same\n")
+        (tree / "run").write_text("#!/bin/busybox sh\necho ran\n")
+        (tree / "run").chmod(0o755)
+        session.command("dataset", "create", "tree")
+        session.command("dataset", "put", "tree", tree)
+        script = (
+            "cd /m && set -- many/* && echo $# && cat many/file-499 one two && ./run"
+            " && /bin/busybox stat -c '%a' one run many"
+            " && [ $(/bin/busybox stat -c %i one) != $(/bin/busybox stat -c %i two) ]"
+            " && echo changed > /w/one && cat /w/one /w/two"
+        )
+        expected = "500\n499\nsame\nsame\nran\n644\n755\n755\nchanged\nsame\n"
+        for runtime in ("gvisor", "firecracker"):
+            read = session.execute(
+                "run", "--rm", "--runtime", runtime, "--memory-mib", "256",
+                "--dataset", "tree=/m", "--dataset", "tree=/w:rw",
+                "--entrypoint", "/bin/busybox", "base", "--", "sh", "-c", script,
+            )  # fmt: skip
+            assert read.stdout == expected, (runtime, read)
+        report.check("a container and a VM see the same files")
 
         # The agent mounts the overlay with a capability the application lacks.
         writable = run(

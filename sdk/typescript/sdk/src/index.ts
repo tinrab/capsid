@@ -26,9 +26,11 @@ export {
 export { Forward } from './forward.ts';
 export { Call, type CallEnd, CallError, RemoteFunction } from './functions.ts';
 export type * from './generated/api.ts';
+export { Images } from './images.ts';
 export {
   type CaptureOptions,
   Checkpoint,
+  type CommitOptions,
   type CreateOptions,
   type ExecOptions,
   type ExecResult,
@@ -38,5 +40,6 @@ export {
   type PageCache,
   Process,
   Sandbox,
+  type UpdateOptions,
 } from './sandbox.ts';
 export { type Output, Session } from './session.ts';

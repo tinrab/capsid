@@ -1,30 +1,50 @@
 ---
 title: Run PostgreSQL with backups
-description: Run PostgreSQL as a service with its data on a volume, back it up every hour, and restore a table that was dropped.
+description: Run PostgreSQL from its Docker image on your own server, connect an app to it, back it up every hour, and restore a table that was dropped.
 ---
 
-In this guide, you run PostgreSQL as a service that keeps its data on a volume, and back the volume up every hour.
-Then you drop a table and get it back from a backup.
+In this guide, you run PostgreSQL on your own Linux host, from its official Docker image, with its data on a disk of its own.
+An app on the same host connects to it by name with a password, and the database has no port that is open to others.
+Capsid backs the disk up every hour while PostgreSQL runs, and at the end you drop a table and get it back.
 
-## Create the volume and the password
+Capsid starts the image in a small VM, and starts PostgreSQL again when it crashes.
+
+## Before you start
+
+You need a Linux host with [Capsid](/docs/installation), and 40 GiB of free disk space in `/var/lib`.
+Run the commands there in a root shell, which `sudo -i` opens.
+
+If the host has no KVM, as is the case for many rented VMs, add the line `runtime = "gvisor"` below `kind` in the manifest.
+It then runs in [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) instead of a VM.
+
+## Create the disk, the password, and the network
 
 ```sh
 capsid volume create notes-data --size 10GiB
 openssl rand -base64 24 | tr -d '\n' | capsid secret put notes-db-password
+capsid network create notes --service notes-db:5432
 ```
 
+A [volume](/docs/concepts/storage#volumes) is a disk with a name, which stays when the VM that uses it is gone.
+It takes its full size on the host from the start, and you can make it larger later.
+In a cluster, add `--node NODE` to choose the host that gets the data.
+The database runs on the same host.
+
+A [secret](/docs/concepts/secrets-and-identity) is a value that Capsid stores encrypted and gives only to the programs that name it.
 `capsid secret put` stores its input as it is, so `tr` removes the line break that `openssl` prints.
 
-In a cluster, add `--node NODE` to `volume create` to choose the worker that gets the data.
-The database runs on the same worker.
+A [private network](/docs/concepts/networking) is how an app finds the database: whoever is allowed to can connect to `notes-db` on port 5432.
 
 ## Deploy the database
+
+A **manifest** is a file that describes a program for Capsid, here a [service](/docs/concepts/workloads#services), which Capsid keeps running:
 
 ```toml title="notes-db.toml"
 name = "notes-db"
 kind = "service"
 image = "docker.io/library/postgres:18"
 replicas = 1
+restart = "on_failure"
 mounts = [{ volume = "notes-data", target = "/var/lib/postgresql" }]
 stop_signal = 2
 stop_grace_ms = 30000
@@ -43,6 +63,13 @@ POSTGRES_PASSWORD = "notes-db-password"
 [readiness]
 kind = "command"
 argv = ["pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+
+[private_network]
+network = "notes"
+provide = ["notes-db:5432"]
+
+[update]
+strategy = "stop_before_start"
 ```
 
 ```sh
@@ -51,18 +78,22 @@ capsid deploy notes-db.toml
 
 The deploy waits until `pg_isready` succeeds.
 
+`restart = "on_failure"` starts PostgreSQL again after a crash, and `stop_before_start` is for updates, such as a newer image.
+Capsid usually starts the new VM before it stops the old one, but two VMs can't use the same volume at once.
+
 `stop_signal = 2` is SIGINT, which makes PostgreSQL close its connections and shut down cleanly.
 It has 30 seconds for that before Capsid kills it.
 
 `POSTGRES_INITDB_ARGS` makes PostgreSQL ask for the password on every TCP connection.
 Without it, the image trusts connections from `127.0.0.1`, and Capsid delivers connections from other sandboxes from that address.
 
-PostgreSQL reads both variables only when it starts with an empty volume.
+PostgreSQL reads both variables, `POSTGRES_INITDB_ARGS` and `POSTGRES_PASSWORD`, only when it starts with an empty volume.
 A new value of the secret doesn't change the password of an existing database.
 
 ## Create a table
 
-`capsid exec` needs the ID of the instance that runs the replica:
+`capsid exec` runs a command in the VM of the database.
+It needs the ID of its [instance](/docs/concepts/instances), which is Capsid's record of one VM:
 
 ```sh
 capsid workload inspect notes-db --json | grep -o '"instance": *"[^"]*"' | sort -u
@@ -79,9 +110,47 @@ capsid exec INSTANCE -- psql -U postgres -c 'CREATE TABLE notes (text text)'
 capsid exec INSTANCE -- psql -U postgres -c "INSERT INTO notes VALUES ('first')"
 ```
 
-`psql` needs no password here, because it connects over the socket inside the sandbox.
+`psql` needs no password here, because it connects over the socket inside the VM.
 
-To let other sandboxes connect, put them on a [private network](/docs/guides/connect-services) with the database.
+## Connect an app
+
+An app connects to the host `notes-db` with the user `postgres` and the password in the secret.
+Try it with `psql` in a VM of its own, which `--rm` removes at the end:
+
+```sh
+capsid run --rm --network notes --allow-service notes-db:5432 \
+  --secret-env PGPASSWORD=notes-db-password \
+  docker.io/library/postgres:18 -- psql -h notes-db -U postgres -c 'SELECT * FROM notes'
+```
+
+```txt
+ text
+-------
+ first
+(1 row)
+```
+
+`--network` joins the network, and `--allow-service` names what this VM may reach there.
+A VM without both can't even look up the name `notes-db`.
+
+If your app is a service with a manifest, it gets the same with these lines:
+
+```toml
+[private_network]
+network = "notes"
+allow = ["notes-db:5432"]
+
+[secrets.environment]
+PGPASSWORD = "notes-db-password"
+```
+
+To use the database with a program on the host, such as a migration tool, forward a local port to it until you press Ctrl-C:
+
+```sh
+capsid forward INSTANCE 5432:5432
+```
+
+The program then connects to `127.0.0.1:5432`, also with the password.
 
 ## Back up the volume
 
@@ -93,7 +162,8 @@ capsid volume backup create notes-data --name before-drop
 
 The command waits for the backup and prints its ID.
 
-Then have Capsid take one every hour, and keep the last 24:
+Then have Capsid take one every hour, and keep the last 24.
+The five fields of `--schedule` are those of cron:
 
 ```sh
 capsid volume backup schedule notes-data --schedule '0 * * * *' --keep 24
@@ -110,8 +180,29 @@ The schedule takes its first backup right away.
 A volume has one backup in progress at a time, so `backup create` is refused until that one is `ready`.
 The schedule removes only the backups it took, so `before-drop` stays until you remove it.
 
-PostgreSQL keeps running during a backup.
+PostgreSQL keeps running during a backup, and its writes wait for a moment.
 The backup holds what the disk would hold after a power cut, and PostgreSQL recovers from that when it starts.
+
+The backups are on this host too, so they help against mistakes, not against the loss of the host.
+To have them elsewhere, [send backups to an S3 bucket](/docs/guides/back-up-a-cluster), which also works with a single host.
+
+## Give the database more room
+
+See how full the volume is:
+
+```sh
+capsid volume ls
+```
+
+Make it larger, and stop and start the database:
+
+```sh
+capsid volume grow notes-data --size 20GiB
+capsid stop INSTANCE
+capsid start INSTANCE
+```
+
+PostgreSQL finds the new size when it starts, and the data stays where it was.
 
 ## Restore the table from a backup
 
@@ -128,7 +219,7 @@ capsid volume create notes-data-2 --from-backup before-drop
 ```
 
 In `notes-db.toml`, change `volume = "notes-data"` to `volume = "notes-data-2"`.
-Then remove the service and deploy it again:
+Then remove the service, which keeps its volume, and deploy it again:
 
 ```sh
 capsid workload rm notes-db
@@ -162,10 +253,9 @@ Keep it until you've copied what you need.
 
 ## Run several replicas
 
-For a database that replicates itself, use a `[volumes]` table instead of `mounts`.
-Each replica then has a volume of its own and a fixed number.
-[Services with their own data](/docs/concepts/workloads#services-with-their-own-data) explains how, and [`examples/stateful`](https://github.com/tinrab/capsid/tree/main/examples/stateful) has a manifest.
-You set up the replication in the database yourself.
+Capsid doesn't copy the data of one PostgreSQL to another, so a standby needs PostgreSQL's own replication, which you set up in the database.
+What Capsid gives you for it is a volume and a fixed number for each replica, with a `[volumes]` table instead of `mounts`.
+[Services with their own data](/docs/concepts/workloads#services-with-their-own-data) explains how.
 
 ## Clean up
 
@@ -178,6 +268,7 @@ Once you also remove the backups, nothing can bring the data back.
 
 ```sh
 capsid workload rm notes-db
+capsid network rm notes
 capsid volume rm notes-data --yes
 capsid volume rm notes-data-2 --yes
 capsid secret rm notes-db-password
@@ -193,5 +284,5 @@ capsid volume backup rm BACKUP_ID
 ## Next
 
 - [Storage](/docs/concepts/storage) compares volumes with the other places for files.
-- [Connect services](/docs/guides/connect-services) lets a web service use the database.
-- [Recover a cluster](/docs/guides/recover-a-cluster) brings volumes back after a host is lost.
+- [Connect services on a private network](/docs/guides/connect-services) lets you choose which apps may call the database.
+- [Recover a cluster that lost its controllers](/docs/guides/recover-a-cluster) brings volumes back after a host is lost.

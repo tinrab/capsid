@@ -1,17 +1,52 @@
 ---
-title: Serve an AI model from Python
-description: Load a model once into a sandbox with a GPU, send it many calls, stream its answers over HTTP, and free the GPU when nobody asks.
+title: Serve an AI model on a GPU from Python
+description: Serve a Hugging Face model on your own GPU from a Python class, stream its answers over HTTP, and free the GPU when nobody asks.
 ---
 
-In this guide, you write a Python class that loads a language model when its sandbox starts, and then answers call after call.
-Programs reach it from Python, from the shell, and over HTTP.
+In this guide, you serve a language model from Hugging Face on a GPU of your own, with a short Python class.
+Programs ask it from Python, from the shell, and over HTTP with an API key, and can read the answer while the model writes it.
+
+Capsid runs the class on your Linux host in a **sandbox**, an isolated place with the GPU, the packages, and the model.
+The sandbox loads the model once, and then answers call after call.
+When nobody asks for a while, Capsid removes it, and the GPU is free for something else.
 
 ## Before you start
 
-- A worker with a [GPU](/docs/guides/give-a-sandbox-a-gpu) and the `gvisor` runtime.
-- The [Python SDK](/docs/guides/deploy-python-functions#install-the-sdk) in Python 3.13, the version of the image below.
-- The model in the dataset `smollm`, which [Share an AI model between sandboxes](/docs/guides/share-an-ai-model) downloads.
-- For the HTTP part, a daemon with an [edge](/docs/concepts/routes).
+- A Linux host with [Capsid](/docs/installation), an [NVIDIA GPU](/docs/guides/give-a-sandbox-a-gpu) with its driver, and the [gVisor runtime](/docs/guides/add-a-runtime), since Capsid's VMs can't use a GPU.
+  `capsid node gpus` lists the GPU and says what's missing, if anything is.
+- 16 GiB of free memory for the sandbox, and free disk space for PyTorch with CUDA, which takes several GiB.
+- Python 3.13 on the host, which is the version in the image below.
+
+Run the commands on the host in a root shell, which `sudo -i` opens.
+
+Install Capsid's Python package in a virtual environment:
+
+```sh
+python3.13 -m venv venv
+. venv/bin/activate
+pip install capsidpy
+```
+
+## Download the model
+
+The model here is SmolLM2, which is small and public, so the download is short.
+Keep it in a [dataset](/docs/concepts/datasets), a directory that any number of sandboxes can read, so that it's downloaded only once:
+
+```sh
+capsid dataset create smollm
+capsid run --rm --egress public --memory-mib 2048 --writable-mib 8192 \
+  --dataset smollm:new=/model \
+  docker.io/library/python:3.13-slim -- sh -c '
+    pip install --quiet huggingface_hub &&
+    hf download HuggingFaceTB/SmolLM2-135M-Instruct --local-dir /model &&
+    rm -rf /model/.cache'
+```
+
+`capsid run` starts a sandbox, and `--rm` removes it when the command ends.
+`--dataset smollm:new=/model` turns what the command left in `/model` into a version of the dataset.
+
+Some models need an access token, or don't fit on this sandbox's disk.
+[Share an AI model between sandboxes](/docs/guides/share-an-ai-model) has the commands for them.
 
 ## Write the class
 
@@ -65,11 +100,19 @@ if __name__ == "__main__":
         print()
 ```
 
+`Image(…).pip(…)` is the image that the sandbox starts from, with PyTorch and `transformers`.
+The methods import `transformers` inside their bodies, because only the sandbox has these packages.
+
+`@app.cls` says what a sandbox of the class gets: any GPU, 4 CPUs, 16 GiB of memory, and the dataset in `/model`.
+It may take 10 minutes to load (`setup_timeout`), and stays for 5 minutes after its last call (`idle`).
+
 A sandbox runs `load` once, before its first call.
 `answer` returns the whole answer, and `tell` yields each piece as the model writes it.
 
+Run the file, which starts the class and asks it one question:
+
 ```sh
-python3.13 chat.py
+python3 chat.py
 ```
 
 The first run installs the packages into an image, which can take several minutes.
@@ -115,22 +158,31 @@ That lasts until the next deploy, so also add `warm=1` to `@app.cls`.
 
 ## Call it over HTTP
 
-If your daemon has no edge yet, start one on the host.
-`capsid install` [replaces the daemon's flags](/docs/guides/change-the-daemons-flags), so repeat the ones you use:
+HTTP requests come in through an **edge**, a part of the daemon that is off at first.
+Turn it on for this host:
 
 ```sh
-sudo capsid install --edge 127.0.0.1:8000
+capsid install --edge 127.0.0.1:8000
 ```
 
-Create a route to the class, and a key for it:
+`capsid install` replaces the daemon's flags, so [repeat the ones you use](/docs/guides/change-the-daemons-flags).
+
+A [route](/docs/concepts/routes) tells the edge where to send the requests for a host name.
+Create one that leads to the class, and a key for those who may use it:
 
 ```sh
 capsid route put ask --function llm-chat
 capsid key create ask-client --route ask
+```
+
+`key create` prints the key in `secret`, and only this once.
+Put it into a variable:
+
+```sh
 export KEY=csk_…
 ```
 
-`key create` prints the key in `secret`.
+The route's host name is `ask.localhost`, which leads to this machine.
 
 The name of the method is the path of the address:
 
@@ -148,21 +200,39 @@ curl -N http://ask.localhost:8000/tell \
   -d '{"question": "What is a virtual machine?"}'
 ```
 
-If you already have a server that speaks OpenAI's API, such as vLLM, run it as a [service](/docs/guides/deploy-a-web-service#give-it-a-name-and-keys) with a route to its port.
-[`examples/chat`](https://github.com/tinrab/capsid/tree/main/examples/chat) does this with llama.cpp and [scales to zero](/docs/guides/scale-a-service#stop-it-when-nobody-uses-it).
+For clients on the internet, give the route a real name with `--host ask.example.com`, and let the edge [serve HTTPS](/docs/guides/serve-routes-over-https).
+
+If you already have a server that speaks OpenAI's API, such as vLLM, you don't need a class: deploy the server as a [service](/docs/guides/deploy-a-web-service#give-it-a-name-and-keys) with a route to its port.
 
 ## Put a script in front
 
 The route sends the model's answers as they are.
-To check a question, change it, or keep the answers, put a [script](/docs/guides/answer-http-requests-with-javascript) in front.
-[`examples/scripts/assistant`](https://github.com/tinrab/capsid/tree/main/examples/scripts/assistant) calls `tell`, sends each piece as a server-sent event, and keeps the whole answer in a [bucket](/docs/concepts/buckets).
+To check a question, change it, or keep the answers, put a [script](/docs/concepts/scripts) in front, a JavaScript program that answers HTTP requests without a sandbox of its own.
+This one sends each piece of the answer as a server-sent event, and keeps the whole answer, so that it can be read again later.
 
-It binds the function `llm-chat` and the bucket `answers`, which must exist before you deploy it:
+Save two files in a directory called `assistant`.
+The first one names what the script may use:
+
+<include cwd lang="toml" meta='title="assistant/script.toml"'>
+  ../../examples/scripts/assistant/script.toml
+</include>
+
+`CHAT` is the class, and `ANSWERS` is a [bucket](/docs/concepts/buckets), which stores files under a key.
+The code finds both in `env`:
+
+<include cwd lang="js" meta='title="assistant/index.js"'>
+  ../../examples/scripts/assistant/index.js
+</include>
+
+A `POST` calls `tell` with the question, and `events` turns each piece of the answer into an event while it passes through.
+After the last piece, `keep` writes the whole answer into the bucket, and `ctx.waitUntil` lets that finish after the response has ended.
+A `GET` with an answer's ID reads it from the bucket.
+
+Create the bucket, deploy the script, and send it a question:
 
 ```sh
-git clone --depth 1 --branch main https://github.com/tinrab/capsid capsid-source
 capsid bucket create answers
-capsid script deploy capsid-source/examples/scripts/assistant
+capsid script deploy assistant
 capsid script fetch assistant / -X POST -d '{"question": "What is a virtual machine?"}'
 ```
 
@@ -176,10 +246,18 @@ data: "A virtual "
 …
 ```
 
+`capsid script fetch` calls a script without a route, which is handy for a test.
 Use the `id` of the first event to read the answer again:
 
 ```sh
 capsid script fetch assistant /0c9d…
+```
+
+To let clients use the script, give it a route of its own:
+
+```sh
+capsid route put assistant --script assistant
+capsid key create assistant-client --route assistant
 ```
 
 If you press Ctrl-C while the model writes, Capsid cancels the script's stream and the call behind it, so the model stops too.
@@ -251,6 +329,8 @@ capsid function shell llm-chat -- python3 -c 'import torch; print(torch.cuda.is_
 ## Clean up
 
 ```sh
+capsid key rm assistant-client
+capsid route rm assistant
 capsid script rm assistant
 capsid bucket rm answers --yes
 capsid key rm ask-client
@@ -260,9 +340,10 @@ capsid function rm llm-chat
 
 The dataset `smollm` stays for other sandboxes.
 `capsid dataset rm smollm --yes` removes it.
+If you added the edge only for this guide, run `capsid install` with [the daemon's other flags](/docs/guides/change-the-daemons-flags) and without `--edge`.
 
 ## Next
 
 - [Python functions](/docs/reference/python-functions#classes) lists the options of classes.
-- [Give a sandbox a GPU](/docs/guides/give-a-sandbox-a-gpu) explains kinds, drivers, and limits.
-- [Answer HTTP requests with JavaScript](/docs/guides/answer-http-requests-with-javascript) introduces scripts.
+- [Run a sandbox with an NVIDIA GPU](/docs/guides/give-a-sandbox-a-gpu) explains kinds, drivers, and limits.
+- [Deploy a JavaScript function that answers HTTP requests](/docs/guides/answer-http-requests-with-javascript) introduces scripts.

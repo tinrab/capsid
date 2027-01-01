@@ -1,0 +1,215 @@
+---
+title: Troubleshoot a sandbox or service that won't start
+description: Find out why a Capsid sandbox, service, or job doesn't start, stays pending, or fails, and what to do about the message you see.
+---
+
+Something that you started with [Capsid](/docs) isn't running, and you want to know why.
+This guide leads from the message or the state you see to its cause and the fix.
+
+There are five usual causes.
+No **worker**, which is a host that runs sandboxes, has room for it.
+Its image can't be pulled.
+Its program ends at once.
+A service doesn't pass its readiness check.
+Or Capsid refuses the request, because of a limit or a missing permission.
+
+Three commands tell you which one it is, for sandboxes, services, jobs, and functions alike.
+Run them where you started it, or on the host in a root shell, and put its name in place of `NAME`:
+
+```sh
+capsid pending                # what waits for room, and for what
+capsid events --name NAME     # what happened to it, in order
+capsid ps                     # the sandboxes that exist, and their state
+```
+
+They show one [project](/docs/concepts/projects), the namespace that holds your sandboxes and services.
+If yours is missing, it may be in another one, which `--project NAME` picks.
+
+Each replica of a service or a job is a sandbox too, and `capsid ps` lists it with a name that starts with `wl-`.
+Where a command here takes an `INSTANCE`, use the name or the ID from `capsid ps`.
+
+Look for your message here, and follow the link:
+
+| You see                                                              | Meaning                                                                    |
+| -------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `placement blocked: no worker is online`                             | The worker's service doesn't run. [Check the host](#check-the-host-itself) |
+| `placement blocked: …`                                               | No worker can take it now. See [Waiting for room](#its-waiting-for-room)   |
+| `placement blocked: no online worker has enough GPUs`                | See [Waiting for a GPU](#its-waiting-for-a-gpu)                            |
+| `placement blocked: compatible workers lack free GPUs…`              | See [Waiting for a GPU](#its-waiting-for-a-gpu)                            |
+| `the pull of IMAGE failed: …`                                        | [The image can't be pulled](#the-image-cant-be-pulled)                     |
+| The state `failed` or `stopped` in `capsid ps`                       | [The program exits](#the-program-exits), or it never started               |
+| `candidate startup/readiness deadline expired; …`                    | The program runs, but [never gets ready](#it-never-gets-ready)             |
+| `the keyring is sealed; …`                                           | Capsid can't open its secrets. See [It's not allowed](#its-not-allowed)    |
+| `project PROJECT uses … of …`, or `… does not allow …`               | [It's not allowed](#its-not-allowed)                                       |
+| `admission hook NAME of project PROJECT refused …`, or `… may not …` | [It's not allowed](#its-not-allowed)                                       |
+
+If you don't find it, [check the host itself](#check-the-host-itself).
+
+## It's waiting for room
+
+`capsid pending` lists everything that waits, in the order in which it starts, with the reason at the end of each line:
+
+```txt
+POSITION	KIND	NAME	CLASS	PRIORITY	WAITED	REASON
+1	service	web	urgent	50	42s	placement blocked: compatible workers lack unreserved memory; waiting for capacity
+```
+
+The reason is a summary of all workers.
+To see why each of them refused a service or a job, plan the deploy of its manifest, the TOML file that describes it, which starts nothing:
+
+```sh
+capsid deploy --plan web.toml
+```
+
+```txt
+blocked	0	placement blocked: compatible workers lack unreserved memory; waiting for capacity
+refused	0	worker=ea4b271b-5a42-4229-b6c5-76d5bd588640	not enough unreserved memory
+```
+
+The number is the replica, one of the sandboxes that run the service, and there's a `refused` line for each worker:
+
+| Message                                           | What to do                                                                                                     |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `not enough unreserved memory`, `CPU`, or `disk`  | Ask for less, remove something, or [add a worker](/docs/guides/add-workers)                                    |
+| `lacks the required labels`                       | Compare `[placement.labels]` with `capsid cluster nodes`                                                       |
+| `draining or unavailable`                         | The worker is offline, or somebody drained it. `capsid cluster resume` ends a drain                            |
+| `its room is kept for other work that goes first` | Wait, or raise the `priority`                                                                                  |
+| `does not run the instance's runtime`             | [Add the runtime](/docs/guides/add-a-runtime) to the worker                                                    |
+| `does not hold the mounted volumes`               | The volume is on another worker. [Move it](/docs/reference/cli/storage#capsid-volume-move), or make room there |
+| `another instance publishes the host port`        | Publish another port, or remove that instance                                                                  |
+
+Capsid keeps trying, so the work starts as soon as there's room.
+It counts what sandboxes ask for, not what they use, so a host can be idle and still be full.
+To ask for less, lower `--cpus` and `--memory-mib` of `capsid run`, or `vcpus` and `memory_mib` in the manifest.
+`capsid ps` shows what else holds room, and `capsid rm INSTANCE` removes a sandbox that you don't need.
+[Fit more sandboxes on a host](/docs/guides/fit-more-sandboxes-on-a-host) is about sandboxes that ask for more memory than they use.
+
+## It's waiting for a GPU
+
+```sh
+capsid pending
+capsid node gpus
+```
+
+`capsid pending` says which kinds of GPU it waits for, and `capsid node gpus` lists the GPUs of the cluster, their kinds, and who has them.
+
+- If no worker has that kind of GPU, it waits forever. Ask for a kind that the second command lists.
+- If all GPUs of that kind are taken, it starts when a sandbox that has one is removed.
+- `capsid project inspect PROJECT` lists the kinds that the project may use.
+- A GPU with an error takes no work until it's [back in service](/docs/guides/give-a-sandbox-a-gpu#take-a-gpu-out-of-service).
+
+## The image can't be pulled
+
+```txt
+capsid: the pull of docker.io/library/python:3.99 failed: registry returned HTTP 404
+```
+
+A 404 means that the name or the tag doesn't exist.
+Some registries also answer 404 or 401 if you're not logged in.
+Capsid doesn't read the logins of Docker, so it needs [its own](/docs/concepts/images#private-registries).
+
+`capsid pull IMAGE` tries only the pull again.
+
+Capsid pulls from registries, and can't see the images that Docker has built on the host.
+Import such an image, as in [the guide to Docker images](/docs/guides/run-docker-image-in-microvm).
+
+## The program exits
+
+Read what the program wrote, and how each start of it ended:
+
+```sh
+capsid logs INSTANCE
+capsid attempts INSTANCE
+```
+
+```txt
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+    import nothing
+ModuleNotFoundError: No module named 'nothing'
+```
+
+```txt
+ATTEMPT	STATE	OUTCOME
+5f0e6a52-3c1d-4b0e-9a77-0d2f4c8b6e19	stopped	exit status 1
+```
+
+Here, the program started and ended with an error of its own, which is the last line of its output.
+An outcome such as `application launch failed: …` or `guest boot failed: …` means that the program never ran, and the reason follows it.
+A wrong path to the program is the usual one.
+
+`capsid logs --attempt ATTEMPT INSTANCE` shows the output of an earlier start.
+For a service or a function, `capsid logs service/NAME` and `capsid logs function/NAME` print what all its sandboxes wrote.
+A sandbox from `capsid run --rm` is removed when it ends, with its logs, so leave out `--rm` while you look for the cause.
+
+Common causes:
+
+- The program needs the internet, and the sandbox has none, which is the default. Add `--egress public`, or `egress = "public"` to the manifest. To allow only some hosts, use a [policy](/docs/guides/restrict-outbound-traffic).
+- It ran out of memory, so the kernel killed it, and the outcome is `signal 9` or `exit status 137`. Give it more with `--memory-mib`, or `memory_mib` in the manifest.
+- It runs as the image's user, and if that isn't root, it can't write to a new volume. Set the volume's owner with `--uid` and `--gid` when you create it.
+- The image's command is a shell or a tool that ends at once without input. Name a program that keeps running after `--`.
+
+## It never gets ready
+
+A manifest can have a `[readiness]` check, which says when a replica can get traffic.
+An update fails if a new replica doesn't pass it in time, and the message ends with the last result:
+
+```txt
+candidate startup/readiness deadline expired; application is running; check returned HTTP 404
+```
+
+Check these:
+
+- Is the port in the check the one your program listens on? If not, the result is `check port could not be reached`. The check connects to `127.0.0.1` inside the sandbox, so a program that listens only on IPv6 fails it too.
+- Does the path answer with a 2xx status? A redirect doesn't count.
+- Does it need longer to start? Raise `ready_timeout_ms` in [`[update]`](/docs/reference/manifest). The default is 60,000 (1 minute).
+
+Ask the program from inside its sandbox, with your port and path, if its image has `wget`:
+
+```sh
+capsid exec INSTANCE -- wget -qO- http://127.0.0.1:8080/
+```
+
+## The deploy worked, but the service doesn't
+
+Without a readiness check, a service counts as ready as soon as its program has started.
+If the program crashes a second later, the deploy has already succeeded.
+Give every service a check:
+
+```toml
+[readiness]
+kind = "http"
+port = 8080
+path = "/"
+```
+
+A broken version then fails to deploy, and the old one keeps running.
+
+## It's not allowed
+
+- `the keyring is sealed` means that the controller, the daemon that manages the cluster, doesn't have the key that opens secrets, checkpoints, and volumes yet. It needs the key after each start. [The keyring](/docs/concepts/secrets-and-identity#the-keyring) says how to give it one.
+- `project PROJECT uses 8 of 8 …; this needs 1` means that a limit of the project is used up. `capsid project usage` shows all of its limits. Remove something, or ask who runs the cluster for more. An SDK or `--json` calls this failure `quota_exceeded`.
+- `project PROJECT's profile NAME does not allow …` means that the project may not use this at all, such as a runtime, a GPU, or a port of the host. The message ends with the command that allows it, for who runs the cluster.
+- `admission hook NAME of project PROJECT refused the request` comes from a [hook](/docs/guides/check-deploys-with-a-hook), a program that somebody set up to check requests. The reason follows it.
+- `NAME may not ACTION on OBJECT` means that your token or role can't do this. `capsid whoami` shows what you hold.
+
+## Check the host itself
+
+If no command works, or nothing starts on a host, look at the host.
+Run these there, in a root shell:
+
+```sh
+systemctl status capsid
+capsid doctor
+journalctl -u capsid --since "1 hour ago"
+```
+
+`capsid doctor` checks KVM, Firecracker, free disk space, and more, and under a line with `FAIL` it prints how to fix what's wrong.
+On a worker of a cluster, the service is `capsid-worker` instead of `capsid`.
+In a cluster, `capsid cluster nodes` lists the hosts and says which ones are online.
+
+## Next
+
+- [Failures and exit codes](/docs/reference/failures): what each category means.
+- [Monitor a cluster with logs and metrics](/docs/guides/monitor-a-cluster): metrics, logs, and alerts, so that you hear of it first.
+- [Scheduling](/docs/architecture/scheduling): what goes first, and why.

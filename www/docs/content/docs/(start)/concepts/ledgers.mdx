@@ -18,12 +18,12 @@ A sandbox uses the ledgers that its launch names, such as with `capsid run --led
 import capsidpy
 
 events = capsidpy.Ledger("events")
-events.append("second", "third")
+events.append("second")
 for entry in events.read().entries:
     print(entry.index, entry.data)
 ```
 
-`events.follow()` waits for more, and gives you each entry as it's appended.
+`events.follow()` waits for more, and gives you each entry after it was appended.
 
 ## When to use one
 
@@ -34,7 +34,7 @@ for entry in events.read().entries:
 | Several sandboxes that must agree on an order, or a store that you replicate | A ledger                                   |
 
 A ledger is what you build on: a queue of tasks that workers take in turn, the history that an agent resumes from, or a database whose replicas each apply the same entries.
-[`examples/ledgers`](https://github.com/tinrab/capsid/tree/main/examples/ledgers) has the queue and the history, and [`examples/databases`](https://github.com/tinrab/capsid/tree/main/examples/databases) two databases.
+[`examples/ledgers`](https://github.com/tinrab/capsid/tree/main/examples/ledgers) has the queue and the history, and [`examples/databases`](https://github.com/tinrab/capsid/tree/main/examples/databases) databases, and a search index that follows one.
 
 ## One writer at a time
 
@@ -52,19 +52,105 @@ The same holds for a sandbox that went back in time, such as a fork or one resto
 
 Once a ledger has been claimed, it takes writes only under a claim.
 After the block above, which releases the claim, an append without one is refused.
+So don't claim a ledger to which several sandboxes append side by side, not even with `capsid ledger claim` to try it.
 
 If other sandboxes need to reach the holder, a private network can give it [a name](/docs/reference/private-network#reach-the-replica-that-writes), such as `holder.kv`.
 
 ## Snapshots
 
-A ledger holds 1 GiB unless you give it more, up to 16 GiB, and then refuses appends.
+A ledger holds 1 GiB in each of its [shards](#shards) unless you give it more, up to 16 GiB, and then refuses appends.
+`capsid ledger set` changes the size later.
 To keep it small, store your state as a **snapshot** at an index, and trim the entries before it.
 Entries stay until you trim them.
 
 A reader that starts before the oldest entry gets the snapshot first, and then the entries after it.
 With `--keep-snapshots 4`, the ledger keeps the last four and the entries since the oldest, so you can go back to any of them.
 
-`Replica` in the Python and TypeScript SDKs does this for you: it applies the entries to your state, claims the ledger when nobody holds it, and stores snapshots.
+`Replica` in the Python and TypeScript SDKs does this for the [replicas of a service](#divide-the-shards-among-replicas): it applies the entries to your state, claims what it should hold, and stores snapshots.
+
+## Shards
+
+One list takes 200 appends a second by default, and every replica of a store applies all of them.
+For more, spread your data over several **shards**.
+Each shard is a list of entries with its own claim, snapshots, and size, and its entries can be on other workers than those of the next one.
+
+```sh
+capsid ledger create orders --shards 4
+capsid ledger append orders --shard 2 "first"
+```
+
+A ledger has one shard, shard 0, unless you ask for more, and a command that names no shard means that one.
+A launch names the ledger, and its sandboxes can use all of its shards.
+
+Entries of different shards have no order between them, and no append writes to two shards at once.
+So keep what changes together in one shard, such as all orders of one customer.
+
+A program can also create shards while it runs, and split one that has become too big:
+
+```python
+orders = capsidpy.Ledger("orders")
+orders.claim()
+shards = orders.create_successors(["customers a-m", "customers n-z"])
+orders.end([shard.shard for shard in shards])
+```
+
+After its **end**, a shard refuses all writes, and names the **successors** that took over from it.
+The successors refuse entries until then, so there's never a moment when two shards take writes for the same customer.
+The text that each one got is its note, which Capsid only stores.
+`orders.shards()` lists the shards with their notes and holders, so every sandbox can find where a customer's orders are.
+
+A successor starts empty.
+Its holder reads the old shard to its end, and then stores its part of the state as the successor's first snapshot.
+An hour after every successor has a snapshot, Capsid removes the old shard.
+
+### Divide the shards among replicas
+
+A service can leave it to Capsid which replica serves which shard:
+
+```toml
+[[ledgers]]
+name = "orders"
+access = "append"
+assign = true
+```
+
+Each shard gets one replica that should hold its claim, and one that follows it, on another worker if there is one.
+A replica asks the [guest API](/docs/reference/guest-api-ledgers#the-shards-of-each-replica) for its list, and gets a new one when something changes:
+
+- When you scale up, the new replicas get shards from those with the most.
+  Each follows a shard first, and holds it only once it has applied its entries.
+- When a replica stops for a scale-down, an update, or a drain, others take its shards before it stops, at most eight at a time, while it serves the rest.
+- In an update, the new replica gets the shards of the one that it replaces, and nothing else moves.
+- When a replica crashes or its worker is lost, a follower takes over.
+- When a shard is split, its successors stay with the replicas that had it.
+
+`Replica` in the [Python](/docs/reference/python-in-a-sandbox#replicas) and [TypeScript](/docs/reference/typescript-in-a-sandbox#replicas) SDKs follows the list for you: it claims, follows, and releases shards, and makes a state for each.
+
+The list is advice, and the claim decides.
+If a replica holds on to a shard that belongs to another, the other's claim ends its writes.
+`capsid ledger shards orders` shows who has what.
+
+## Follow a ledger
+
+A ledger is also a list of all changes, which other services can follow: a search index beside a store, a cache, or a table with totals.
+Such a service is a **named reader**:
+
+```toml
+[[ledgers]]
+name = "orders"
+access = "read"
+reader = "search"
+```
+
+It tells the ledger which entries it has read, and trims leave the others.
+So it can stop for an update or crash, and then read on where it was.
+
+A reader that never comes back can't fill the ledger.
+The entries that wait for readers take at most a quarter of each shard, or what `capsid ledger set --hold` sets.
+A reader that is further behind gets the snapshot, as any new reader does.
+
+`Reader` in the [Python](/docs/reference/python-in-a-sandbox#readers) and [TypeScript](/docs/reference/typescript-in-a-sandbox#readers) SDKs follows all shards of a ledger, those of a split in the right order.
+[Keep a search index in sync with a database](/docs/guides/keep-a-search-index-in-sync) builds an index with it.
 
 ## Forks
 
@@ -75,14 +161,20 @@ capsid ledger fork events events-before-the-bug --at 1200
 ```
 
 Without `--at`, it copies the whole ledger.
-The source stays as it is, and the first sandbox that writes to the fork has to claim it.
+Of a ledger with several shards, it copies each one that hasn't ended, up to where that one stands when its turn comes.
+So the copies of two shards aren't of the same moment, and `--at` works only for a ledger with one shard.
+The source stays as it is.
+If the source was ever claimed, the first sandbox that writes to the fork has to claim it too.
 
 ## When a worker is lost
 
-A ledger's entries are on up to three workers, and an append is answered once most of them have written it to disk.
-With three, you can lose one: the ledger continues on the others about 6 seconds later, with every answered append.
+The entries of a shard are on up to three workers, and an append is answered once most of them have written it to disk.
+With three, you can lose one: the shard continues on the others about 6 seconds later, with every answered append.
 With two, it waits until the lost one is back, or until you remove it with `capsid cluster forget`.
 On a single host, there's one copy.
+If you remove the last worker that had the entries, the shard is `lost`.
+It comes back from the newest [backup of the cluster](/docs/guides/back-up-a-cluster), without the entries that were appended after it.
+Without such a backup, its entries are gone, and all you can do is remove the ledger.
 
 An append that was under way may or may not be in the ledger.
 The SDK and the CLI send it again with the same request ID, and the ledger adds it once.
@@ -92,7 +184,7 @@ While the [keyring](/docs/concepts/secrets-and-identity#the-keyring) is sealed, 
 
 ## Next
 
-- [Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger) runs stores whose replicas follow one.
-- [Branch a database on a ledger](/docs/guides/branch-a-database) copies a database at an index.
+- [Choose how to replicate and shard your database](/docs/guides/choose-how-to-replicate-a-database) compares what you can build on one, with a program for each.
+- [Build a replicated SQLite database in Python](/docs/guides/build-a-replicated-sqlite-database) is the first of these programs.
 - The [guest API](/docs/reference/guest-api-ledgers), the [Python SDK](/docs/reference/python-in-a-sandbox#ledgers), and [scripts](/docs/reference/script-bindings#ledgers) have every request, method, and limit.
 - [The segment log](/docs/architecture/segment-log) explains how a ledger stays correct when workers fail.

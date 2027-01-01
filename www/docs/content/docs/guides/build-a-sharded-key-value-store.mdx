@@ -1,0 +1,443 @@
+---
+title: Build a sharded key-value store in TypeScript
+description: Write a distributed key-value store in TypeScript with sharding, replication, automatic failover, conditional writes, and shards that split while clients write.
+---
+
+When one server can't hold all the data of a store, or can't take all its writes, you divide the keys among several servers.
+Each part is a **shard**, and its server is the only one that writes there.
+
+In this guide, you build such a store in TypeScript.
+Three VMs keep the keys in memory, and each shard has a copy on a second VM, which takes over within seconds when the first one crashes.
+The store starts with one shard, and splits it in two when it has grown too large, while clients read and write.
+At the end, a test breaks it in many ways, and finds out whether a client ever saw wrong data.
+
+The store has an HTTP API:
+
+| Request               | What it does                                             |
+| --------------------- | -------------------------------------------------------- |
+| `GET /kv/KEY`         | Answers the value, with its version in the header `etag` |
+| `PUT /kv/KEY`         | Stores the body, and answers the new version             |
+| `DELETE /kv/KEY`      | Removes the key                                          |
+| `POST /kv/KEY`        | Adds the body to the value, as a line                    |
+| `GET /kv?from=A&to=B` | Answers the keys from A to before B                      |
+
+A write can depend on the key's version with `if-match`, so that two clients don't overwrite each other's changes.
+
+## Before you start
+
+- A Linux host with [Capsid](/docs/installation).
+  All steps work on one host, but the store survives the loss of a host only on a cluster with [three of them](/docs/guides/add-workers).
+- 4 vCPUs and 2 GiB of free memory for the store, and 4 GiB of memory and 40 GiB of disk while the image is built.
+
+Run the commands on the host in a root shell, which `sudo -i` opens, and in a new directory:
+
+```sh
+mkdir kv && cd kv
+```
+
+If the host has no KVM, as is the case for many rented VMs, add the line `runtime = "gvisor"` below `kind` in the manifest.
+The store then runs in [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) instead of VMs.
+
+## How the store works
+
+The running copies of the program are its **replicas**.
+They keep their data in memory only.
+Each change goes into a **ledger**, a list of entries that Capsid stores on the disks of up to three hosts, and a write is answered once a majority of these has it.
+What a replica has in memory is the sum of these entries.
+If it crashes, another one reads the same entries and has the same keys.
+
+A ledger can have several lists, its shards, and the store uses one for each part of its keys:
+
+```mermaid
+flowchart LR
+  client[Client] --> zero[Replica 0]
+  zero -->|"key in a–m"| one["Replica 1, holder of shard 1"]
+  zero -->|"key in m–z"| two["Replica 2, holder of shard 2"]
+  one -->|append| first[(Shard 1)]
+  two -->|append| second[(Shard 2)]
+```
+
+For each shard, one replica has the **claim**.
+This one, the holder, is the only one that can append, which Capsid makes sure of, and so it can decide alone whether a condition such as `if-match` holds.
+Another replica follows the shard and applies the same entries, so it's ready to take over.
+
+Capsid decides which replica holds and follows which shard.
+It spreads them evenly, moves them when you add replicas, and gives them to others when one fails.
+A client can ask any replica, and a replica that can't answer sends the request to the holder.
+
+## Write the data of a shard
+
+The program has two files.
+The first one is the keys of one shard in memory:
+
+<include cwd lang="ts" meta='title="keys.ts"'>
+  ../../examples/databases/keys.ts
+</include>
+
+Every shard has a **note**, a text that Capsid stores and doesn't read.
+The store writes the shard's range of keys into it, such as `{"from":"mango","to":"peach"}`.
+
+The SDK calls the methods of `Keys`:
+
+- `apply` gets new entries and changes the keys.
+  It has to do the same on every replica, so it uses only what's in the entries: the time in `committed_at`, for example, and not the clock of the VM.
+- `snapshot` returns everything as bytes, and `restore` loads them.
+  The SDK stores a snapshot every 1,000 entries, and removes older entries, so a replica starts without reading every change since the beginning.
+- The constructor gets a `parent` after a split: the state of the shard that this one comes from.
+
+A version is the number of the shard with the index of the entry, such as `0.9`.
+With only the index, a version from before a split could fit another value after it.
+
+## Write the server
+
+The second file answers the requests:
+
+<include cwd lang="ts" meta='title="kv.ts"'>
+  ../../examples/databases/kv.ts
+</include>
+
+The next sections explain its three main parts: a write, a read, and how a request finds the right replica.
+[A split](#how-a-split-works) comes later, once you've seen one.
+
+### A write
+
+`shard.writing` runs its function only while this replica is the holder, after it applied every entry, and one write at a time.
+So what the function reads can't change before its own entry is in the ledger:
+
+```ts
+const before = etag(items.get(key)?.version);
+if (!met(headers, before)) {
+  return { status: 412, text: 'the key has another version', version: before };
+}
+```
+
+If the replica has lost its claim in the meantime, `writer.append` fails with `NotHolder`, and the request goes to the new holder.
+
+A client whose connection breaks doesn't know whether its write was stored.
+It can send the write again with the same `idempotency-key`, and the store does it only once.
+It remembers such a key for 10 minutes, in the same state as the data, so the next holder knows it too.
+
+### A read
+
+A replica that was cut off for a moment has old data and doesn't know it.
+So before each read, `shard.barrier` asks the ledger for its last index, and waits until this replica has applied that entry.
+A read therefore sees every write that was confirmed before it, at whichever replica.
+
+A client that only wants to see its own write can pass its version: with `?after=1.12`, the replica waits for that entry, and doesn't have to ask.
+
+### The way to the right replica
+
+`owner` looks for the shard whose range has the key, in the list of shards that every replica gets from Capsid.
+The list can be a few seconds old, and then a request reaches the wrong replica.
+That's harmless, because this one refuses, and `routed` tries again with a fresh look at the list, up to five times.
+
+Two rules keep this safe:
+
+- A forwarded request isn't forwarded again, so none can go around in circles.
+- Only a request that certainly did nothing is tried again.
+  If the answer of the holder got lost, the client gets a 504, which says that nobody knows.
+
+## Build the image
+
+```dockerfile title="Dockerfile"
+FROM docker.io/library/node:24-alpine
+WORKDIR /app
+RUN npm install @capsidjs/sdk
+COPY keys.ts kv.ts /app/
+```
+
+```sh
+capsid build . -t kv
+```
+
+`capsid build` runs the Dockerfile in a VM of its own on the host, so you need no Docker.
+There's no step for TypeScript, because Node.js 24 runs these files as they are.
+
+## Deploy three replicas
+
+A **manifest** describes a service for Capsid:
+
+```toml title="kv.toml"
+name = "kv"
+kind = "service"
+image = "kv"
+replicas = 3
+restart = "on_failure"
+egress = "none"
+argv = ["node", "/app/kv.ts"]
+ledgers = [{ name = "kv", access = "append", assign = true }]
+
+[resources]
+vcpus = 1
+memory_mib = 256
+writable_mib = 64
+
+[readiness]
+kind = "http"
+port = 8080
+path = "/health"
+
+[private_network]
+network = "kv"
+provide = ["kv:8080"]
+allow = ["kv:8080"]
+```
+
+- `assign = true` leaves it to Capsid which replica holds which shard of the ledger.
+- `readiness` asks `/health`, which answers as soon as the server listens, because a replica gets its shards only once it's ready.
+- The **private network** is how the replicas and your application reach the store.
+  Nothing else can, and `egress = "none"` keeps the replicas off the internet.
+
+Create the ledger and the network, and start the service:
+
+```sh
+capsid ledger create kv
+capsid network create kv --service kv:8080
+capsid deploy kv.toml
+```
+
+## Write some keys
+
+Only sandboxes on the network reach the store, so start one with `curl`, in the place of your application:
+
+```sh
+capsid run -d --name client --network kv --allow-service kv:8080 \
+  docker.io/curlimages/curl:8.17.0 -- sleep infinity
+```
+
+This function runs `curl` in it, and the guide uses it for all requests:
+
+```sh
+ask() { capsid exec client -- curl -s -w '\n' "$@"; }
+```
+
+`capsid exec` prints a line with the ID of each request first, which is left out below.
+
+`kv:8080` is any of the replicas, and `0.kv`, `1.kv`, and `2.kv` are single ones.
+Write eight keys:
+
+```sh
+for key in apple banana cherry lemon mango orange peach plum; do
+  ask -X PUT -d "$key pie" http://kv:8080/kv/$key
+done
+```
+
+Each write answers its version, from `0.2` to `0.9`.
+The first entry, `0.1`, is the holder's claim.
+
+Change a key only if it still has the version that you know:
+
+```sh
+ask -X PUT -H 'if-match: "0.9"' -d 'plum cake' http://kv:8080/kv/plum
+ask -X PUT -H 'if-match: "0.9"' -d 'plum jam' http://kv:8080/kv/plum
+```
+
+```txt
+0.10
+the key has another version
+```
+
+The second one fails, because the first one changed the key.
+
+## Split a shard
+
+All keys are in one shard so far:
+
+```sh
+capsid ledger shards kv
+```
+
+```txt
+SHARD  STATE   HOLDER                                EPOCH  NEXT  BYTES  SEQUENCER                             NOTE
+0      active  6d3eb15c-9f2c-4045-9e27-0807327ebb2e  1      11    3193   159bdd23-c63e-4ee7-bd6c-348c4d555a4e  -
+```
+
+The store splits a shard once it has more than 32 MiB.
+For this guide, it also does so when you ask, here for the shard that has `lemon`:
+
+```sh
+ask -X POST 'http://kv:8080/kv-test/split?key=lemon'
+```
+
+```txt
+1 2
+```
+
+These are the two shards that took over.
+Split the one with `plum` too, wait 10 seconds, and list the shards:
+
+```sh
+ask -X POST 'http://kv:8080/kv-test/split?key=plum'
+sleep 10
+capsid ledger shards kv
+```
+
+```txt
+SHARD  STATE   HOLDER                                EPOCH  NEXT  BYTES  SEQUENCER                             NOTE
+0      ended   -                                     2      12    3495   159bdd23-c63e-4ee7-bd6c-348c4d555a4e  -
+1      active  75d78fde-49ac-4c9d-82c3-41a2a81292ff  3      4     1132   159bdd23-c63e-4ee7-bd6c-348c4d555a4e  {"from":"","to":"mango"}
+2      ended   -                                     2      3     840    159bdd23-c63e-4ee7-bd6c-348c4d555a4e  {"from":"mango","to":null}
+3      active  81b1e12a-63d5-4290-92b2-a4a89d8806b9  3      4     1028   159bdd23-c63e-4ee7-bd6c-348c4d555a4e  {"from":"mango","to":"peach"}
+4      active  6d3eb15c-9f2c-4045-9e27-0807327ebb2e  1      2     431    159bdd23-c63e-4ee7-bd6c-348c4d555a4e  {"from":"peach","to":null}
+```
+
+Three shards are `active`, and each has another holder.
+Right after the split, one replica held them all, and then Capsid moved two to the others.
+The `ended` shards take no more entries, and Capsid removes them an hour later.
+
+Read a range at any replica:
+
+```sh
+ask 'http://1.kv:8080/kv?from=cherry&to=peach'
+```
+
+```txt
+{"items":[{"key":"cherry","value":"cherry pie"},{"key":"lemon","value":"lemon pie"}],"next":"mango"}
+```
+
+The answer stops at `mango`, where the next shard begins, so that all of it is from one moment.
+A client asks again with `from=mango` for the rest.
+
+## How a split works
+
+`replica.split` does the steps with the ledger, and the store only says how the data divides:
+
+```ts
+const halves = await replica.split(
+  shard,
+  ranges.map((range) => JSON.stringify(range)),
+);
+```
+
+1. The holder creates two shards with the new ranges as their notes, and claims them.
+   The old shard still takes writes.
+2. It waits for the write that is under way, and writes the **end** of the old shard.
+   This one entry is the split: before it, only the old shard takes writes, and after it, only the new ones.
+3. It makes the two new states from the old one, which it has in memory, so no data goes over the network.
+4. It takes writes in the new shards, and stores a snapshot of each.
+
+The follower makes the same two states when it reaches the end.
+
+If the holder crashes before the end is written, nothing has happened, and Capsid removes the two unused shards.
+If it crashes after that, a follower takes over the new shards.
+
+Clients wait for some milliseconds, and no write is lost.
+If you change this part, or build it yourself, these are the mistakes to avoid.
+Most of them don't show while nothing else happens during the split:
+
+| Mistake                                                          | What a client sees                                                                             |
+| ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| The state is copied before the end is written                    | A write between the two is confirmed, and missing after the split                              |
+| Both new ranges have the key at the border                       | Two shards take writes for one key, and a read returns one or the other                        |
+| The remembered idempotency keys stay behind                      | A client that repeats a write after the split does it twice                                    |
+| A follower answers from the old shard after its end              | A value that was replaced in the new shard                                                     |
+| A range stops at the border of its shard and doesn't say so      | Keys are missing from the answer                                                               |
+| A version is only an index, without the shard                    | `if-match` with a version of the old shard can fit another value of the new one                |
+| The new range is stored in the new shard's first entry or a file | After a crash between the end and that write, nobody knows which keys the new shard is to have |
+
+## Kill a replica
+
+`/shards` lists what a replica has:
+
+```sh
+ask http://1.kv:8080/shards
+```
+
+```txt
+[{"shard":1,"from":"","to":"mango","holding":true,"ready":true,"ended":false,"keys":4,"bytes":60},{"shard":4,"from":"peach","to":null,"holding":false,"ready":true,"ended":false,"keys":2,"bytes":26}]
+```
+
+This one holds shard 1 and follows shard 4.
+End its VM at once, as a crash would, and write a key of shard 1:
+
+```sh
+capsid fault kill workload/kv/1
+ask -X PUT -H 'idempotency-key: pie-1' -d 'hazelnut pie' http://0.kv:8080/kv/hazelnut
+```
+
+The first answer can be `nobody knows whether the write went in`.
+Repeat the command until you get a version, which takes a second or two.
+With the `idempotency-key`, the key is written once, however often you ask.
+
+The follower of shard 1 is its holder now, and Capsid started replica 1 again and gave it new work.
+When a whole host fails, this takes about 10 seconds.
+
+## Add replicas
+
+With more shards than replicas, a new replica takes some of the work:
+
+```sh
+capsid scale kv --replicas 4
+```
+
+It first follows a shard, and becomes its holder once it has applied every entry.
+Before Capsid stops a replica, for a smaller number, an update, or the [drain of a host](/docs/guides/drain-or-replace-a-host), it gives its shards to others in the same way.
+
+## Test it under faults
+
+`capsid check` is a test for databases.
+Eight clients use the store at every replica while one fault after another hits it: a kill, a cut network, a holder that loses its claim without hearing of it.
+During every second fault, it also asks the store to split a shard.
+At the end, it looks for an order of all operations that explains every answer:
+
+```sh
+capsid check run kv:8080 --for 1m
+```
+
+```txt
+pass: no violation in 2315 operations with 2 faults
+seed 1, 41 s, 8 clients, 25 keys, 1725 ok, 590 refused, 0 unknown
+
+step 1 at 5.0 s: take_claim of replica 1, the holder, for 13.8 s, 627 calls, served again after 0.2 s
+step 2 at 23.3 s: api_partition of replica 0, with a split, for 8.1 s, 516 calls, served again after 0.2 s
+```
+
+To see what a real mistake looks like, make one.
+Remove the line `await shard.barrier({ timeout: READ_TIMEOUT });` from `kv.ts`, so that a replica answers from its memory at once.
+This time, test it on your machine, in a cluster that is simulated in one process and needs no image, no VM, and no root.
+On Linux, with the [`capsid` command](/docs/installation#install-only-the-command) and Node.js 24:
+
+```sh
+npm install @capsidjs/sdk
+capsid check sim --name kv --port 8080 --ledger kv --seed 1 -- node kv.ts
+```
+
+The store still works when you try it by hand.
+The check fails, and shows the few operations that contradict each other, such as a read that returned a value long after it was replaced.
+Put the line back.
+
+[Find consistency bugs in a distributed database](/docs/guides/find-consistency-bugs-in-a-database) explains the reports, and how to run this test on every change.
+
+## What the store leaves out
+
+- **Merging.**
+  Shards that became small stay separate.
+- **Splits by load.**
+  The store splits by size only, so one key with most of the writes keeps one replica busy.
+- **Changes to several keys at once.**
+  Two keys can be in different shards, and no entry covers both.
+  Keep what changes together under one key, or divide the ranges so that it's in one shard.
+- **Data that is larger than the memory.**
+  Each replica has its shards in memory.
+  For more data, keep the state in a file, as [`SQLiteState`](/docs/guides/build-a-replicated-sqlite-database) does.
+- **A login.**
+  Everyone on the private network can read and write everything.
+
+## Clean up
+
+```sh
+capsid rm --force client
+capsid workload rm kv
+capsid ledger rm kv --yes
+capsid network rm kv
+capsid image rm kv --yes
+```
+
+This deletes the data.
+
+## Next
+
+- [Keep a search index in sync with a database](/docs/guides/keep-a-search-index-in-sync): a service that follows every change of a store, and works with this one
+- [Choose how to replicate and shard your database](/docs/guides/choose-how-to-replicate-a-database): when shards are worth it, and what to use instead
+- [`Replica` in TypeScript](/docs/reference/typescript-in-a-sandbox#replicas): every method that the store uses
+- [Split a shard](/docs/reference/guest-api-ledgers#split-a-shard): the same steps over HTTP, for another language

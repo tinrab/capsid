@@ -65,21 +65,23 @@ Code that breaks one of the rules raises `BundleError`.
 `@app.function(...)` declares a function.
 The arguments for its sandboxes are:
 
-| Argument       | Default                                                | Range                       | Meaning                                                                                                               |
-| -------------- | ------------------------------------------------------ | --------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `image`        | the app's                                              |                             | Another image                                                                                                         |
-| `cpus`         | 1                                                      |                             | Virtual CPUs                                                                                                          |
-| `memory_mib`   | 512                                                    |                             | Memory in MiB                                                                                                         |
-| `writable_mib` | 2,048                                                  |                             | Disk space for changed files, in MiB                                                                                  |
-| `runtime`      | see the meaning                                        | `"firecracker"`, `"gvisor"` | `"firecracker"` by default, or `"gvisor"` with `gpu` or if no online worker has KVM                                   |
-| `egress`       | `"none"`                                               | `"none"`, `"public"`        | `"public"` for internet access                                                                                        |
-| `env`          | none                                                   |                             | Environment variables                                                                                                 |
-| `gpu`          | none                                                   |                             | `"any"`, a kind and number such as `"h100-80gb:2"`, or kinds in the order you prefer, such as `"h100-80gb,a100-80gb"` |
-| `shm_mib`      | as in a [manifest](/docs/reference/manifest#resources) |                             | The size of `/dev/shm` in MiB                                                                                         |
-| `datasets`     | none                                                   |                             | Directories with [datasets](#datasets), such as `{"/model": "smollm:3"}`                                              |
-| `secrets`      | none                                                   |                             | Environment variables from secrets, such as `{"API_KEY": "api-key"}`                                                  |
-| `tags`         | none                                                   |                             | Labels for [usage](/docs/concepts/usage-and-budgets)                                                                  |
-| `priority`     | 50                                                     | 0 to 100                    | The [priority](/docs/reference/manifest#placement) of its sandboxes                                                   |
+| Argument       | Default                                                | Range                       | Meaning                                                                                                                                                                                                                                       |
+| -------------- | ------------------------------------------------------ | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `image`        | the app's                                              |                             | Another image                                                                                                                                                                                                                                 |
+| `cpus`         | 1                                                      |                             | Virtual CPUs                                                                                                                                                                                                                                  |
+| `memory_mib`   | 512                                                    |                             | Memory in MiB                                                                                                                                                                                                                                 |
+| `writable_mib` | 2,048                                                  |                             | Disk space for changed files, in MiB                                                                                                                                                                                                          |
+| `runtime`      | see the meaning                                        | `"firecracker"`, `"gvisor"` | `"firecracker"` by default, or `"gvisor"` with `gpu` or if no online worker has KVM                                                                                                                                                           |
+| `egress`       | `"none"`                                               | `"none"`, `"public"`        | `"public"` for internet access                                                                                                                                                                                                                |
+| `allow_hosts`  | none                                                   | up to 64                    | The only [hosts](/docs/reference/egress#hosts-and-secrets) that it can reach, such as `["pypi.org"]`, in place of `egress`                                                                                                                    |
+| `secret_hosts` | none                                                   | up to 32                    | Hosts at which Capsid adds a [secret](/docs/reference/egress#hosts-and-secrets) to each request, such as `["ANTHROPIC_API_KEY=anthropic-key@api.anthropic.com:x-api-key"]`. Without `allow_hosts` or `egress="public"`, it reaches only these |
+| `env`          | none                                                   |                             | Environment variables                                                                                                                                                                                                                         |
+| `gpu`          | none                                                   |                             | `"any"`, a kind and number such as `"h100-80gb:2"`, or kinds in the order you prefer, such as `"h100-80gb,a100-80gb"`                                                                                                                         |
+| `shm_mib`      | as in a [manifest](/docs/reference/manifest#resources) |                             | The size of `/dev/shm` in MiB                                                                                                                                                                                                                 |
+| `datasets`     | none                                                   |                             | Directories with [datasets](#datasets), such as `{"/model": "smollm:3"}`                                                                                                                                                                      |
+| `secrets`      | none                                                   |                             | Environment variables from secrets, such as `{"API_KEY": "api-key"}`                                                                                                                                                                          |
+| `tags`         | none                                                   |                             | Labels for [usage](/docs/concepts/usage-and-budgets)                                                                                                                                                                                          |
+| `priority`     | 50                                                     | 0 to 100                    | The [priority](/docs/reference/manifest#placement) of its sandboxes                                                                                                                                                                           |
 
 The arguments for its calls are:
 
@@ -226,6 +228,7 @@ Greeter(language="de").greet.remote("Ada")
 
 An `Image` is a base image and the steps that add to it.
 Without a base, it's `python:VERSION-slim`.
+Functions take one, and so does [`Sandbox.create`](/docs/reference/python-sandboxes).
 
 ```python
 image = (
@@ -259,6 +262,26 @@ Each method returns another `Image`:
 The steps run when you run or deploy the app, each in its own sandbox, as [Images from steps](/docs/concepts/images#images-from-steps) describes.
 A step runs again only if the base image, the step, or a step before it changes.
 A step that fails raises a [`CapsidError`](/docs/reference/python-sdk#errors).
+
+`Image.from_dockerfile(context, name, ...)` has the image of a Dockerfile as its base:
+
+```python
+image = capsidpy.Image.from_dockerfile("tools", "tools").pip("httpx==0.28.1")
+```
+
+It's [built](/docs/guides/build-an-image-from-a-dockerfile) each time you run or deploy the app, or start a sandbox of it, and BuildKit's output goes to your program's standard error.
+If the result differs from the current version of the image `name`, it becomes the next version.
+
+| Argument     | Default                  | Meaning                                                                                                  |
+| ------------ | ------------------------ | -------------------------------------------------------------------------------------------------------- |
+| `context`    | required                 | The directory that the build gets, relative to the one your program runs in                              |
+| `name`       | required                 | The name of the project's image                                                                          |
+| `dockerfile` | the context's Dockerfile | Another path, relative to the directory that your program runs in                                        |
+| `target`     | the last                 | The stage to build                                                                                       |
+| `args`       | none                     | Build arguments, as a dictionary                                                                         |
+| `secrets`    | none                     | Maps the IDs that `RUN --mount=type=secret` names to [secrets](/docs/guides/pass-secrets) of the project |
+| `cache`      | the project's            | The name of a cache for the build's steps                                                                |
+| `egress`     | `"public"`               | `"none"` for a build without internet access                                                             |
 
 ## Datasets
 
@@ -370,7 +393,7 @@ Room.get("room-42").post.remote("ana", "hi")
 | `shards`        | the profile's, or 64 |                         | How many shards the keys' storage is split into. You can't change it later |
 | `ready_timeout` | 60 (1 minute)        | 0.1 to 600 (10 minutes) | Seconds that a call waits for the sandbox to start                         |
 
-It also takes `image`, `cpus`, `memory_mib`, `writable_mib`, `runtime`, `egress`, and `env`, as [`@app.function`](#functions) does.
+It also takes `image`, `cpus`, `memory_mib`, `writable_mib`, `runtime`, `egress`, `allow_hosts`, `secret_hosts`, and `env`, as [`@app.function`](#functions) does.
 `writable_mib` is 1,024 by default.
 A [profile](/docs/reference/profiles#ceilings) can lower the highest `storage_mib`.
 

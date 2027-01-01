@@ -1,0 +1,53 @@
+[package]
+name = "capsid-isolate"
+description = "The guest program that runs a project's scripts in V8 isolates."
+version = "0.1.0-alpha.7"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "v8", "isolate", "guest"]
+categories = ["virtualization"]
+include = ["src/**", "js/**", "/Cargo.toml", "/README.md"]
+
+[dependencies]
+capsid-core.workspace = true
+capsid-durable-sqlite.workspace = true
+capsid-model.workspace = true
+capsid-protocol.workspace = true
+clap.workspace = true
+futures-util = { workspace = true, features = ["sink"] }
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["http1", "server"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+reqwest = { workspace = true, features = ["rustls-no-provider", "json"] }
+# ring builds for musl from the Rust toolchain alone; aws-lc needs a musl C
+# toolchain.
+rustix = { workspace = true, features = ["rand", "time"] }
+rustls = { workspace = true, features = ["ring", "std", "tls12"] }
+rustls-native-certs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = [
+    "macros",
+    "net",
+    "rt",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "time",
+] }
+tokio-tungstenite.workspace = true
+tokio-util.workspace = true
+url.workspace = true
+v8.workspace = true
+webpki-root-certs.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

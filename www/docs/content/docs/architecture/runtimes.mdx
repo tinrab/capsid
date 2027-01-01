@@ -196,7 +196,7 @@ The scheduler places an instance only on a worker that offers its runtime.
 | Crate               | What it holds                                                                                    |
 | ------------------- | ------------------------------------------------------------------------------------------------ |
 | `capsid-runtime`    | One module for each runtime: `firecracker`, with `confine` in it, `gvisor`, `docker`, and `host` |
-| `capsid-supervisor` | The boot of each runtime, the gVisor launcher, and the unpacking of gVisor images                |
+| `capsid-supervisor` | The boot of each runtime, and the gVisor launcher                                                |
 | `capsid-host`       | The services of systemd and their limits                                                         |
 | `capsid-agent`      | The first process in all four                                                                    |
 | `capsid-model`      | What each runtime can't do, in `runtime.rs`                                                      |

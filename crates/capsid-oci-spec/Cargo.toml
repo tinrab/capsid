@@ -1,0 +1,31 @@
+[package]
+name = "capsid-oci-spec"
+description = "OCI image and distribution data models, with validation."
+version = "0.1.0-alpha.7"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/capsid-oci-spec"
+license.workspace = true
+readme = "README.md"
+keywords = ["oci", "container", "image", "distribution", "spec"]
+categories = ["encoding", "data-structures"]
+include.workspace = true
+
+[features]
+default = ["image", "distribution"]
+image = ["dep:base64", "dep:capsid-core", "dep:fluent-uri", "dep:time"]
+distribution = ["dep:capsid-core"]
+
+[dependencies]
+base64 = { workspace = true, optional = true }
+capsid-core = { workspace = true, optional = true }
+fluent-uri = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+serde_path_to_error.workspace = true
+thiserror.workspace = true
+time = { workspace = true, features = ["parsing"], optional = true }
+
+[lints]
+workspace = true

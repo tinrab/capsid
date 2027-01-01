@@ -19,11 +19,11 @@ If another controller leads, the worker connects to that one, and its instances 
 
 Before a worker starts an attempt, it checks that the host has room for it:
 
-| Resource | What has to fit                                                                                    | What stays free |
-| -------- | -------------------------------------------------------------------------------------------------- | --------------- |
-| CPU      | The vCPUs of all instances, up to 4 for each CPU of the host. `--cpu-overcommit` changes the 4.    | nothing         |
-| Memory   | The memory of all instances, plus what their supervisors and network processes need.               | 512 MiB         |
-| Disk     | The full size of every writable disk, because Capsid allocates all of it when it creates the disk. | 512 MiB         |
+| Resource | What has to fit                                                                                                                                  | What stays free |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | --------------- |
+| CPU      | The vCPUs of all instances, up to 4 for each CPU of the host. `--cpu-overcommit` changes the 4.                                                  | nothing         |
+| Memory   | The memory of all instances, plus what their supervisors and network processes need.                                                             | 512 MiB         |
+| Disk     | The full size of every writable disk, because Capsid allocates all of it when it creates the disk. A volume that grows counts with its new size. | 512 MiB         |
 
 The worker counts what you asked for, whatever your programs use.
 A host with ten idle VMs can be full.
@@ -72,7 +72,7 @@ So the worker also needs room for a checkpoint of all that its instances may use
 
 A worker without a systemd manager can't hold sandboxes to a grant, so it refuses to start with an overcommit.
 `--memory 24GiB` limits what Capsid uses of the host's memory, with or without an overcommit.
-[Fit more sandboxes on a host](/docs/guides/fit-more-sandboxes-on-a-host) shows how to choose one.
+[Overcommit memory to fit more sandboxes on a host](/docs/guides/fit-more-sandboxes-on-a-host) shows how to choose one.
 
 ## One supervisor for each attempt
 
@@ -112,16 +112,19 @@ Without a supervisor, nothing enforces that VM's lifetime or its network rules.
 
 ## When Capsid doesn't know
 
-If the host loses power in the middle of a job, there's no exit status to read.
+If a supervisor is killed in the middle of a job, there's no exit status to read.
 The job may have finished or not, so Capsid reports the attempt as `unknown`.
+If the host lost power, the program certainly ended with it, and the attempt is `interrupted`.
 
 The instance's restart policy decides what happens next:
 
-| Policy           | After a failure | After a clean exit | After an unknown end |
-| ---------------- | --------------- | ------------------ | -------------------- |
-| `never`          | stays down      | stays down         | stays down           |
-| `on_failure`     | restarts        | stays down         | stays down           |
-| `unless_stopped` | restarts        | restarts           | restarts             |
+| Policy           | After a failure, or `interrupted` | After a clean exit | After an unknown end |
+| ---------------- | --------------------------------- | ------------------ | -------------------- |
+| `never`          | stays down                        | stays down         | stays down           |
+| `on_failure`     | restarts                          | stays down         | stays down           |
+| `unless_stopped` | restarts                          | restarts           | restarts             |
+
+Replicas of services start again after `interrupted`, whatever their policy is.
 
 `on_failure` doesn't restart after an unknown end, because the program might have finished, and running it twice could do harm.
 Choose `unless_stopped` for programs that are safe to run again.

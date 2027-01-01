@@ -99,7 +99,6 @@ class Lab:
                     else ()
                 ),
             ),
-            default_egress=None,
         )
         report.defer(session.stop_daemon)
         report.defer(session.remove_everything)
@@ -114,7 +113,7 @@ class Lab:
             session.import_image(args.layout, "hello")
         else:
             archive = args.layout.with_name(f"{args.layout.name}.oci.tar")
-            session.import_image(archive, "hello", runtime=self.runtime)
+            session.import_image(archive, "hello")
             session.import_image(args.layout, "hello-vm")
 
     def arguments(self, name, *options, argv, egress="none", vm=False):
@@ -249,9 +248,9 @@ def orphan(lab):
 
     assert kill(status["supervisor"])
     session.wait(lambda: outcome() == "unknown")
-    session.wait(lambda: not alive(lease["dns"]))
+    session.wait(lambda: not alive(lease["helper"]))
     if not jailed():
-        session.wait(lambda: not alive(lease["uplink_helper"]))
+        session.wait(lambda: not alive(lease["uplink_process"]))
     session.wait(lambda: not alive(status["runtime"]["process"]))
     assert outcome() == "unknown"
     session.command("stop", "orphan")
@@ -342,7 +341,7 @@ def main():
         second = lab.run("second", argv=("sleep", 3600), egress="public")
         # A jailed attempt takes its own /30 on the node; a confined one runs
         # its own pasta.
-        uplink = "slot" if jailed() else "uplink_helper"
+        uplink = "slot" if jailed() else "uplink_process"
         assert lab.record(second, "network")[uplink] != lease[uplink]
         lab.reaches("second", "public.capsid.test", "second")
         report.check("two sandboxes with public egress have uplinks of their own")

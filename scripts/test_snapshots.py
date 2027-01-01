@@ -10,10 +10,10 @@ boot.
 """
 
 import json
+import os
 import time
 
 from acceptance_arguments import suite_parser
-from acceptance_process import terminal
 from acceptance_suite import suite
 from cli_session import CliSession
 from committed_image import commit
@@ -83,7 +83,6 @@ def main():
 
         session.start()
         session.command("pull", args.image, timeout=900)
-        session.wait(lambda: terminal(root, ["preparations"]), timeout=60)
 
         first = run("first")
         report.check(
@@ -110,11 +109,10 @@ def main():
 
         snapshots = [path for path in (root / "snapshots").iterdir() if path.is_dir()]
         for path in snapshots:
-            manifest = json.loads((path / "manifest.json").read_text())
-            if manifest["memory_bytes"] == 256 * 1024 * 1024:
-                (path / "memory").chmod(0o600)
-                with (path / "memory").open("r+b") as memory:
-                    memory.truncate(1024)
+            memory = path / "memory"
+            if memory.stat().st_size == 256 * 1024 * 1024:
+                memory.chmod(0o600)
+                os.truncate(memory, 1024)
         damaged = run("damaged")
         report.check(
             "a damaged snapshot is refused and the instance boots instead",

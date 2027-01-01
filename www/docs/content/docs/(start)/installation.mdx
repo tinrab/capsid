@@ -12,11 +12,12 @@ gVisor and Docker aren't in it: if you want them, [you add them to the host](/do
 
 - An x86-64 machine with KVM (`/dev/kvm`).
   A server without it, such as many rented VMs, can [run sandboxes in gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) instead, with browsers, sleep, and forks.
+  A controller without a worker, which you install with `--no-worker`, needs neither.
 - Linux 6.1 or later, with `/dev/userfaultfd`, systemd, and cgroup v2.
 - Root.
   You can also [run Capsid without root](/docs/guides/run-capsid-without-root), which you set up by hand.
 - 17 GiB of free disk space in `/var/lib`.
-- On distributions other than Debian and Ubuntu, these programs: `ip`, `nft`, `conntrack`, `nsenter`, `unshare`, `dnsmasq`, `sysctl`, and `mkfs.ext4`.
+- On distributions other than Debian and Ubuntu, these programs: `ip`, `nft`, `conntrack`, `nsenter`, `unshare`, `sysctl`, and `mkfs.ext4`.
   On Debian and Ubuntu, `capsid install` installs the packages they're in.
 
 ## Install
@@ -62,7 +63,7 @@ If you lose it, nobody can read the secrets, volumes, and checkpoints that Capsi
 Only root can use the daemon's socket, so run `capsid` with `sudo`, or in a root shell.
 The other pages leave out the `sudo`.
 
-To pass flags to the daemon, or to change them later, see [Change the daemon's flags](/docs/guides/change-the-daemons-flags).
+To pass flags to the daemon, or to change them later, see [Change the flags of the Capsid daemon](/docs/guides/change-the-daemons-flags).
 Sandboxes run in Firecracker unless you ask for something else, and [Add gVisor or Docker to a host](/docs/guides/add-a-runtime) shows how to offer the other runtimes.
 
 ## Install only the command
@@ -154,6 +155,6 @@ sudo capsid uninstall --purge --yes
 ## Next
 
 - [Run your first VM](/docs/quickstart)
-- [Set up a cluster](/docs/guides/set-up-a-cluster)
+- [Set up a cluster from one file](/docs/guides/set-up-a-cluster)
 - [Build a release yourself](/docs/architecture/code-map#build-a-release)
 - [Flags of `capsid install`](/docs/reference/cli/host#capsid-install)

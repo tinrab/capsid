@@ -1,10 +1,14 @@
 ---
 title: Run Capsid without root
-description: Run the Capsid daemon and its VMs as an ordinary user, with a user service, and see what that changes.
+description: Run Firecracker VMs from container images as an ordinary user, with a rootless Capsid daemon in a systemd user service, and see what that changes.
 ---
 
-In this guide, you run the daemon as your own user, as a service of your user's systemd manager.
-Without root, there is no jailer, so the daemon **confines** each VM itself.
+Capsid starts VMs from container images, and its **daemon**, the service that runs them, is usually installed as root.
+In this guide, you run the daemon as your own user instead, as a service of your user's systemd manager.
+That suits a workstation, or a host where you can't leave a root service running.
+
+Each VM is a process of Firecracker, which a root daemon locks in with Firecracker's own tool, the jailer.
+The jailer needs root, so without it, the daemon **confines** each VM itself.
 Firecracker then runs without capabilities, in namespaces where it sees only that VM's files and the devices it needs.
 [Runtimes and isolation](/docs/architecture/runtimes#firecracker) compares both ways.
 
@@ -20,10 +24,10 @@ Somebody who breaks out of a confined VM is your user, and that user owns the da
 ## Prepare the host
 
 These commands are for Debian and Ubuntu.
-On other distributions, install the packages that have `pasta`, `ip`, `nft`, `dnsmasq`, `sysctl`, and `mkfs.ext4`.
+On other distributions, install the packages that have `pasta`, `ip`, `nft`, `sysctl`, and `mkfs.ext4`.
 
 ```sh
-sudo apt-get install -y passt iproute2 nftables dnsmasq-base procps e2fsprogs
+sudo apt-get install -y passt iproute2 nftables procps e2fsprogs
 sudo usermod -aG kvm "$USER"
 sudo loginctl enable-linger "$USER"
 ```
@@ -131,7 +135,8 @@ Capsid is ready at unix:///run/user/1000/capsid/api.sock (user service capsid.se
 
 ## Run a VM
 
-Add a context for the socket, so that `capsid` finds the daemon:
+`capsid` looks for a root daemon unless you tell it otherwise.
+Add a **context**, which is a name for a daemon, and make it the active one:
 
 ```sh
 capsid context add rootless --endpoint "unix://$XDG_RUNTIME_DIR/capsid/api.sock"
@@ -139,7 +144,7 @@ capsid context use rootless
 capsid run --rm --egress public docker.io/library/alpine:3.22 -- wget -qO- https://example.com
 ```
 
-The first run pulls and prepares the image.
+The first run pulls the image and makes a disk from it.
 Then it prints the HTML of the page.
 
 ## What differs from a root daemon
@@ -147,6 +152,8 @@ Then it prints the HTML of the page.
 - gVisor sandboxes can't mount volumes, sleep, or have checkpoints, and nothing limits the size of the files that they write.
   VMs have neither restriction.
 - The daemon can't listen on ports below 1024, unless you lower `net.ipv4.ip_unprivileged_port_start`.
+- When the host shuts down, systemd gives everything of a user two minutes.
+  Sandboxes have 45 seconds of that to fall asleep, and the others are stopped.
 - `capsid install`, `capsid cluster up`, and upgrades with them are for root daemons.
   To upgrade, unpack a release with the same formats over `~/capsid`, and run `systemctl --user restart capsid`.
 
@@ -172,5 +179,5 @@ Take the `PATH` line out of your shell's startup file, and leave the group with 
 ## Next
 
 - [Quickstart](/docs/quickstart)
-- [Run an image on your own machine without root](/docs/guides/run-image-locally): a single run without a daemon that you manage
+- [Run a Docker image in a VM without root or a daemon](/docs/guides/run-image-locally): a single run without a daemon that you manage
 - [Runtimes and isolation](/docs/architecture/runtimes)

@@ -1,11 +1,15 @@
 ---
-title: Share an IP address between edges
-description: Give several Capsid edges one IP address, by BGP or as a floating address, so that clients reach another edge when a host dies.
+title: Share one IP address between edges with BGP or keepalived
+description: Serve your websites from two hosts at one IP address, with BGP or a floating VRRP address, so that clients reach the other host when one dies.
 ---
 
-A client reaches one edge at that host's own IP address.
-When the host dies, its clients fail until you change DNS and their caches run out.
-In this guide, two edges serve one address, and when one host dies, clients reach the other edge at the same address.
+Your website's DNS record leads to one host.
+When that host dies, its clients fail until you change the record and their caches run out.
+In this guide, two hosts serve the same sites at one IP address, and when one of them dies, clients reach the other at that address.
+
+In a Capsid [cluster](/docs/concepts/clusters), the host that accepts HTTP requests for your sites is an [edge](/docs/concepts/routes).
+It passes each request on to a container or VM that runs the site, on any host.
+Every edge serves every site, so two of them only need a common address, which Capsid manages with BIRD or keepalived.
 
 ## Pick a way to share it
 
@@ -14,7 +18,9 @@ In this guide, two edges serve one address, and when one host dies, clients reac
 | [BGP](#share-the-address-by-bgp)            | All edges, and the router spreads connections over them | A provider or a router of your own that takes a BGP session |
 | [Floating](#share-it-as-a-floating-address) | One edge, and another takes it over                     | Edges on one local network, such as a rack or an office     |
 
-With both, you point the DNS name of each route at the shared address once.
+BGP is the protocol in which routers tell each other which addresses they lead to.
+A floating address needs no router to take part: a host answers for the address on its network, and another one takes over when it's gone.
+With both, you point the DNS name of each site at the shared address once.
 
 ## Before you start
 
@@ -23,8 +29,8 @@ You need:
 - a cluster with two [workers](/docs/guides/add-workers) that run as root, here `10.0.0.21` and `10.0.0.22`;
 - on both, the packages `bird2`, `keepalived`, and `nftables`, whichever way you pick;
 - an address that no host has yet;
-- the role [`cluster-admin`](/docs/reference/roles#built-in-roles), which root on a controller always has;
-- an [account at a CA](/docs/guides/serve-routes-over-https#set-the-account), for certificates from the leader.
+- a DNS name for the site, here `www.example.com`;
+- the role [`cluster-admin`](/docs/reference/roles#built-in-roles), which root on a controller always has.
 
 BIRD announces an address to routers by BGP.
 keepalived moves an address between hosts on one network with a protocol called VRRP.
@@ -45,8 +51,13 @@ sudo capsid install --ingress-endpoint 10.0.0.21:7001 \
   --edge 0.0.0.0:443 --edge-acme -- --edge-shared
 ```
 
-`--edge-shared` lets the cluster put shared addresses on this host.
-For an IPv6 address, use `--edge '[::]:443'`, which also takes IPv4.
+- `--ingress-endpoint` is where the other hosts reach this one, so that each edge can use the sandboxes on both.
+- `--edge` makes the host an edge that listens on port 443.
+  For an IPv6 address, use `--edge '[::]:443'`, which also takes IPv4.
+- `--edge-acme` serves certificates that the cluster gets from Let's Encrypt.
+  Let's Encrypt checks a name by connecting to it, so this needs an address that the internet reaches.
+  For one that it doesn't, such as a floating address in an office, leave it out and add `--edge-certificates DIR` beside `--edge-shared`, with [certificates of your own](/docs/reference/edge#a-certificate-directory).
+- `--edge-shared` lets the cluster put shared addresses on this host.
 
 Check each host for the programs and capabilities:
 
@@ -54,12 +65,47 @@ Check each host for the programs and capabilities:
 sudo capsid doctor --edge-shared
 ```
 
-Allow each worker to be an edge, with its ID from `capsid cluster nodes`, and give it a label that the address can select it by:
+An edge gets the routes and the hashes of the API keys of every project, so a worker needs your permission to be one.
+Give it to each of the two, with its ID from `capsid cluster nodes`, and a label that the address can select it by:
 
 ```sh
 capsid node allow-edge NODE
 capsid cluster label NODE site=ams
 ```
+
+For certificates from Let's Encrypt, store the address where it may write to you:
+
+```sh
+capsid certificate acme put \
+  --directory https://acme-v02.api.letsencrypt.org/directory \
+  --contact ops@example.com --agree-terms
+```
+
+## Deploy a site
+
+If you have a [route](/docs/concepts/routes) already, use it in the rest of this guide.
+Otherwise, deploy nginx with two replicas, which are two running instances of the same service.
+Capsid puts them on different hosts if it can, so the site also survives the loss of one:
+
+```toml title="lobby.toml"
+name = "lobby"
+kind = "service"
+image = "docker.io/library/nginx:1.29-alpine"
+replicas = 2
+exposed_ports = [80]
+
+[readiness]
+kind = "http"
+port = 80
+path = "/"
+```
+
+```sh
+capsid deploy lobby.toml
+capsid route put lobby --service lobby --port 80 --host www.example.com --access public
+```
+
+The route leads requests for `www.example.com` to the service, and `--access public` lets everyone in.
 
 ## Share the address by BGP
 
@@ -92,6 +138,7 @@ f0c1b7c2-9d0e-4b2f-8f0b-1f1d3b1c7a55: the BGP session with 198.51.100.65 is Esta
 ```
 
 Each edge that is `announced` tells the router that it has the address, and the router spreads new connections over them.
+Now point the DNS record of `www.example.com` at the address, and [try it](#try-it).
 
 When the daemon or BIRD on a host dies, the router hears of it at once.
 When the host freezes or loses its network, the router waits for `hold_seconds`, which is 9 by default.
@@ -147,6 +194,7 @@ capsid cluster address inspect rack
 
 One edge is `announced`, and the other is `standby`.
 Each edge uses the network interface whose subnet contains the address.
+Point the DNS record of `www.example.com` at the address, and [try it](#try-it).
 
 When the host that has the address dies, another edge has it within 4 seconds.
 When only the daemon there stops, that takes less than one second.
@@ -159,13 +207,38 @@ Use a network whose hosts you trust.
 
 </Callout>
 
+## Try it
+
+From a machine that isn't one of the two hosts, request the site each second, with a connection of its own each time:
+
+```sh
+while sleep 1; do
+  curl -s -o /dev/null -m 5 -w '%{http_code}\n' https://www.example.com
+done
+```
+
+It prints `200` once the certificate is there, which `capsid route ls` shows as `ready`.
+Then stop the daemon of an edge that is `announced`:
+
+```sh
+sudo systemctl stop capsid-worker
+```
+
+The requests continue at the other edge.
+`000` stands for a request that failed while the address moved.
+Start the daemon again with `sudo systemctl start capsid-worker`.
+
 ## Restart an edge without breaking connections
+
+Stopping the daemon breaks the connections that are open at this edge.
+Before planned work, drain the worker instead:
 
 ```sh
 capsid cluster drain NODE
 ```
 
-The edge gives up the address, and the drain ends when the last of its open connections has closed.
+The edge gives up the address, and what runs on the host moves to other workers.
+The drain ends when the last of the open connections has closed.
 For this, the edges need a network in common, such as a private VLAN, over which another edge can pass them the packets of open connections.
 Without one, the drain resets the connections that move, and `inspect` says so beforehand.
 
@@ -195,7 +268,15 @@ Remove the address that you made, `public` or `rack`:
 capsid cluster address rm public
 ```
 
-Then take the permission and the label from each of the two workers:
+Remove the site and the account at Let's Encrypt, if you made them for this guide:
+
+```sh
+capsid route rm lobby
+capsid workload rm lobby
+capsid certificate acme rm
+```
+
+Take the permission and the label from each of the two workers:
 
 ```sh
 capsid node deny-edge NODE

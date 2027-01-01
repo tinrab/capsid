@@ -1,0 +1,168 @@
+use std::{sync::Arc, time::Duration};
+
+use axum::{
+    body::Body,
+    extract::{Path, RawQuery, Request, State},
+    http::{HeaderName, HeaderValue, StatusCode},
+    response::Response,
+};
+use capsid_authority::READ_WAIT_TIMEOUT;
+use capsid_error::{Error, Result};
+use capsid_host::{
+    net::{
+        self, body,
+        hop::{self, Switch},
+        read_body,
+    },
+    with_deadline,
+};
+use capsid_model::{api::DELEGATION_HEADER, script::SCRIPT_HEADER};
+use capsid_protocol::guest::PATH_PREFIX;
+
+use crate::{
+    api::{ApiReply, ApiRequest, ApiSender, MAX_API_REQUEST_BYTES},
+    gateway::Context,
+};
+
+// How long the leader has to answer a sandbox's request to the API, after
+// the longest wait of a long poll such as `/v1/events?wait_ms=`.
+const API_TIMEOUT: Duration = READ_WAIT_TIMEOUT.saturating_add(Duration::from_secs(30));
+
+// The request headers a sandbox's call passes on: the project it selects, its
+// request ID, and what its body is. A bearer is never passed, since the
+// sandbox acts with its workload's roles, or a script with its own; nor is a
+// wish for a delegated attachment, which the leader relays instead.
+fn forwarded(name: &str) -> bool {
+    name == "content-type"
+        || name == "accept"
+        || (name.starts_with("x-capsid-") && name != SCRIPT_HEADER && name != DELEGATION_HEADER)
+}
+
+// A sandbox's request to the project API. A script host names the script it
+// acts for in `SCRIPT_HEADER`; any other sandbox acts for its workload.
+pub(crate) async fn forward(
+    State(context): State<Arc<Context>>,
+    Path(path): Path<String>,
+    RawQuery(query): RawQuery,
+    mut request: Request,
+) -> Result<Response> {
+    let instance = &context.attempt.instance;
+    let script = context.script.get().cloned();
+    if instance.script_host && script.is_none() {
+        return Err(Error::invalid(format!(
+            "a script host's request names its script in {SCRIPT_HEADER}"
+        )));
+    }
+
+    let sender = ApiSender {
+        instance: instance.id,
+        attempt: instance.attempt,
+        script,
+    };
+    let path = match query {
+        Some(query) => format!("{PATH_PREFIX}/{path}?{query}"),
+        None => format!("{PATH_PREFIX}/{path}"),
+    };
+    if let Some(switch) = Switch::take(&mut request) {
+        return stream(&context, sender, path, switch, request).await;
+    }
+
+    let (parts, body) = request.into_parts();
+    let (method, headers) = (parts.method, parts.headers);
+    let body = read_body(body, MAX_API_REQUEST_BYTES, "a request to the API").await?;
+    let headers = headers
+        .iter()
+        .filter(|(name, _)| forwarded(name.as_str()))
+        .filter_map(|(name, value)| {
+            Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
+        })
+        .collect();
+    let request = ApiRequest {
+        sender,
+        method: method.as_str().to_owned(),
+        path,
+        headers,
+        body: body.to_vec(),
+    };
+    let answering = context.gateway.leader.request(request);
+    let reply = with_deadline(API_TIMEOUT, "project API", answering).await??;
+    response(reply)
+}
+
+// A request that upgrades, such as an exec: the leader takes a connection
+// over for it, the worker sends the request there, and once the API switches
+// protocols the sandbox's connection and the leader's carry each other's
+// bytes.
+async fn stream(
+    context: &Context,
+    sender: ApiSender,
+    path: String,
+    switch: Switch,
+    request: Request,
+) -> Result<Response> {
+    let mut builder = hyper::Request::builder()
+        .method(request.method())
+        .uri(&path);
+    for (name, value) in request.headers() {
+        if forwarded(name.as_str()) {
+            builder = builder.header(name, value);
+        }
+    }
+
+    let upstream = builder
+        .body(body::empty())
+        .map_err(|error| Error::invalid("invalid request to the API").with_source(error))?;
+    let opening = async {
+        let leader = context.gateway.leader.connect(sender).await?;
+        let mut upgraded = net::handshake(leader).await?;
+        Ok::<_, Error>(hop::forward_upgrade(upstream, Some(switch), &mut upgraded).await?)
+    };
+    let (response, switched) = with_deadline(API_TIMEOUT, "project API", opening).await??;
+    if let Some(switched) = switched {
+        tokio::spawn(async move {
+            if let Ok((mut guest, mut api)) = switched.streams().await {
+                // An exec session may sit idle as long as its program does.
+                let _ = net::copy(&mut guest, &mut api).await;
+            }
+        });
+    }
+    Ok(response.map(Body::new))
+}
+
+fn response(reply: ApiReply) -> Result<Response> {
+    let status = StatusCode::from_u16(reply.status).map_err(|error| {
+        Error::internal("the API answered an invalid status").with_source(error)
+    })?;
+    let mut response = Response::new(Body::from(reply.body));
+    *response.status_mut() = status;
+    for (name, value) in reply.headers {
+        if hop::is_hop_by_hop(&name) || name == "content-length" {
+            continue;
+        }
+
+        if let (Ok(name), Ok(value)) = (HeaderName::try_from(name), HeaderValue::try_from(value)) {
+            response.headers_mut().append(name, value);
+        }
+    }
+    Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_a_forward_passes_neither_a_bearer_nor_a_wish_for_delegation() {
+        for (name, passed) in [
+            ("content-type", true),
+            ("x-capsid-project", true),
+            ("x-capsid-request-id", true),
+            ("authorization", false),
+            ("cookie", false),
+            (SCRIPT_HEADER, false),
+            (DELEGATION_HEADER, false),
+        ] {
+            assert_eq!(forwarded(name), passed, "{name}");
+        }
+    }
+}

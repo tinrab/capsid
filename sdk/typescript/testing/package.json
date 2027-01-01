@@ -1,7 +1,7 @@
 {
   "name": "@capsidjs/testing",
-  "version": "0.1.0-alpha.6",
-  "description": "A fake Capsid daemon on a Unix socket, and ledgers kept in memory, for testing code that uses @capsidjs/sdk.",
+  "version": "0.1.0-alpha.7",
+  "description": "A fake Capsid daemon on a Unix socket, and a simulated cluster, for testing code that uses @capsidjs/sdk.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",

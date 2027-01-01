@@ -18,12 +18,28 @@ It's still there when the instance is gone.
 Both are ext4 filesystems in ordinary files, except under Docker and on [confined gVisor workers](/docs/architecture/runtimes#gvisor).
 Capsid allocates a disk's full size when it creates it, so a 10 GiB volume takes 10 GiB from the start.
 In return, a write in the guest can't fail because the host's disk is full.
+[What a sync promises](/docs/architecture/syncs) follows a write from the program to the drive.
 
 The host has to keep volumes on ext4, XFS, or Btrfs.
 Capsid refuses network filesystems and `tmpfs`, because they can lose data that a program believes is saved.
 
 Under Docker, a volume is one of the Docker Engine's own.
 Capsid creates and removes it, but can't limit its size, back it up, or move it to another host.
+
+### A volume that grows
+
+A volume gets a larger size in the controllers' records first, and its worker reserves the difference at once.
+The file grows when a sandbox boots with the volume:
+
+1. The supervisor claims the volume, and allocates the rest of the file.
+2. The guest mounts the filesystem, which still has its old size.
+3. The guest agent asks its kernel to extend the filesystem over the rest of the device, which it does while the volume is mounted.
+   Under gVisor, the launcher does this on the host.
+
+If the disk has no room, the file goes back to its old length, and the sandbox starts with the size it had.
+`capsid volume inspect` then shows the reason under `growing`, and the next start tries again.
+
+A sandbox that wakes, moves with its memory, or comes back from a checkpoint keeps the old size, because the kernel in its memory knows the old device.
 
 The objects of buckets are files on workers too; [Buckets](/docs/architecture/buckets) describes them.
 
@@ -77,23 +93,68 @@ Capsid doesn't give your program an empty disk in its place.
 ## Backing up a volume in use
 
 A copy of a disk made while a program writes to it mixes old and new data.
-When a running VM has the volume mounted, Capsid therefore takes these steps:
+When a running sandbox can write to the volume, Capsid therefore has its filesystem frozen: Linux finishes the writes in progress, and new ones wait.
+In a VM, the guest agent does that.
+Under gVisor, the sandbox's launcher does it on the host.
 
-1. It asks the guest agent to freeze the filesystem.
-   Linux finishes the writes in progress, and new ones wait.
-2. It copies the file.
-3. It thaws the filesystem, and the waiting writes continue.
+How long the filesystem stays frozen depends on the worker's filesystem:
 
-The agent thaws the filesystem after 30 seconds even if nobody asks it to, so a backup that crashes can't stop your program for longer.
-Capsid discards a copy that wasn't finished by then.
+- On one that can clone files, such as XFS or Btrfs, Capsid clones the volume's file and thaws the filesystem right after.
+- On others, such as ext4, it first reads and sends the volume while the program writes to it.
+  Then it freezes the filesystem, reads the volume again, and copies only the parts that changed since.
 
-The copy is in the state that a power cut would have left: the filesystem is consistent, and holds what your program had written by that moment.
+The filesystem thaws after 30 seconds even if nobody asks for it, so a backup that crashes can't stop your program for longer.
+A backup that wasn't finished by then fails.
+
+The backup is in the state that a power cut would have left: the filesystem is consistent, and holds what your program had written by that moment.
 Databases are built to recover from that.
 
 A volume that nothing uses, or that is mounted read-only, is copied without a freeze.
+A Docker volume can't be backed up.
 
-A volume that a running gVisor sandbox can write to can't be backed up until the sandbox stops.
-A Docker volume can't be backed up at all.
+### What a backup stores
+
+The worker cuts the volume into pieces of 4 MiB and names each by its SHA-256.
+It asks the controller which pieces it lacks, and sends only those.
+A manifest lists the pieces of one backup, and the other controllers copy the manifest and the pieces that they lack.
+
+A project's backups share their pieces, so a piece that didn't change since the last backup takes no more room.
+This also works for encrypted volumes, since the same data at the same place has the same ciphertext.
+Empty pieces aren't stored.
+
+Each backup counts toward the project's quota with what the volume held, without the empty pieces.
+
+## Backups of the whole cluster
+
+With [a bucket](/docs/guides/back-up-a-cluster), the leader makes a backup of the cluster on a schedule.
+It has these steps:
+
+1. The leader reads the [ledgers](/docs/architecture/segment-log) itself: the newest snapshot of each, and the entries after it.
+   It asks the workers for the databases of [durables](/docs/architecture/durable-storage), takes the newest version of each that a majority of the replicas knows of, and has one of them send it.
+2. It saves a snapshot of the controllers, and then lists every file that the snapshot names.
+3. It sends images, code bundles, datasets, and backups of volumes from its own disk, and has workers send the objects of buckets.
+4. It writes an index of all files, which makes the backup complete.
+   Without an index, a backup doesn't exist, so one that broke off is never restored.
+
+Ledgers and durables come before the snapshot, so a snapshot never knows less than the data beside it.
+
+Files are cut into pieces of 4 MiB, and each piece is encrypted and stored once.
+So a backup sends only pieces that the bucket lacks, and still has everything.
+A worker gets a signed URL and the key of each piece that it sends or fetches, never the access key of the bucket.
+The URL is valid for 15 minutes.
+Only the entries and snapshots of ledgers pass through the leader.
+
+If the only copy of something can't be read, the backup takes over what the one before had, and says that it lacks it.
+
+Once a day, the leader also lists what the bucket has, sends what is missing there, and reads 16 files back to compare them.
+It then deletes backups that are older than you want to keep, and pieces that no backup names and that are over a day old.
+
+### What comes back from it
+
+After a restore, the daemon fetches images, bundles, datasets, and backups of volumes from the bucket whenever a controller lacks one.
+Once you accept the restore, the leader looks every 15 seconds for ledgers, shards of durables, and objects that no worker has, and has workers fetch them.
+It does the same in a cluster that was never restored, with its own newest backup, once you give up the last worker that had something.
+A restored cluster takes everything from the backup that it was restored from until it has made one of its own in the same bucket.
 
 ## What a write survives
 
@@ -108,7 +169,7 @@ So a test that kills VMs, with `capsid fault kill` for example, doesn't find eve
 ## Copying between hosts
 
 Capsid sends a file in pieces of up to 1 MiB.
-For volumes, backups, and checkpoints, it sends only the length of an empty stretch in place of its zeros.
+For volumes and checkpoints, it sends only the length of an empty stretch in place of its zeros.
 Images are sent with their zeros.
 
 If the connection drops, the copy continues after the last piece that arrived.
@@ -125,10 +186,12 @@ If the two can't connect, or the holder is offline, it's fetched from an export 
 
 A version of a [dataset](/docs/concepts/datasets) is a set of files stored under their SHA-256.
 For gVisor and Docker, a worker lays it out as a directory of hard links and mounts that.
+Content that the version has under two names is copied for the second, so that they are two files in the sandbox too.
 
-A VM can't mount a directory of the host, so the worker also makes one read-only ext4 disk of the version.
+A VM can't mount a directory of the host, so the worker also makes one read-only disk of the version.
 Every VM on that worker that reads the version uses the same disk.
-The host never mounts it: `mkfs.ext4` fills it from an archive.
+Capsid writes the disk itself, as an [EROFS](https://docs.kernel.org/filesystems/erofs.html) filesystem without compression, and the host never mounts it.
+The same version makes the same disk on every worker, so a VM that was restored on another one finds what it had read.
 All files in it belong to root, whoever the worker runs as.
 
 When the worker needs space, it deletes the version and its disk together.
@@ -145,12 +208,14 @@ If the program exits with another status, there is no new version.
 
 ## Where the code is
 
-| Crate             | What it holds                                                                   |
-| ----------------- | ------------------------------------------------------------------------------- |
-| `capsid-disk`     | Creating, formatting, and claiming disks                                        |
-| `capsid-volume`   | Volumes, backups, and moves                                                     |
-| `capsid-transfer` | Copying files in pieces                                                         |
-| `capsid-dataset`  | Dataset versions, their trees, and their disks                                  |
-| `capsid-agent`    | dm-crypt in the guest, in `crypt`, and formatting and freezing, in `volumes.rs` |
-| `capsid-host`     | The key derivation and the directory of keys in `/dev/shm`, in `secret`         |
-| `capsid-store`    | The keys of volumes, in `volumes::keys`                                         |
+| Crate             | What it holds                                                                |
+| ----------------- | ---------------------------------------------------------------------------- |
+| `capsid-disk`     | Creating, formatting, and claiming disks                                     |
+| `capsid-volume`   | Volumes, backups, and moves                                                  |
+| `capsid-transfer` | Copying files in pieces                                                      |
+| `capsid-offsite`  | The bucket: its S3 client, pieces, indexes, and keys                         |
+| `capsid-cluster`  | Making backups of the cluster and filling hosts from them, in `offsite`      |
+| `capsid-dataset`  | Dataset versions, their trees, and their disks                               |
+| `capsid-agent`    | dm-crypt in the guest, in `crypt`, and formatting and freezing, in `volumes` |
+| `capsid-host`     | The key derivation and the directory of keys in `/dev/shm`, in `secret`      |
+| `capsid-store`    | The keys of volumes, in `volumes::keys`                                      |

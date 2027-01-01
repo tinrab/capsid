@@ -37,12 +37,13 @@ capsid_function_call_seconds_bucket{project="acme/shop",function="embed",le="0.5
 
 These have the label `project`, the project's path, such as `acme/shop`.
 
-| Metric                     | Type    | Other labels   | Meaning                                                                                                 |
-| -------------------------- | ------- | -------------- | ------------------------------------------------------------------------------------------------------- |
-| `capsid_instances`         | gauge   | `state`        | Instances of the project                                                                                |
-| `capsid_gpus_held`         | gauge   | `kind`         | GPUs that its instances have                                                                            |
-| `capsid_project_suspended` | gauge   |                | 1 if the project is suspended, else 0                                                                   |
-| `capsid_usage_total`       | counter | `meter`, `gpu` | What the project has used, in the unit of the [meter](/docs/concepts/usage-and-budgets#what-is-counted) |
+| Metric                      | Type    | Other labels   | Meaning                                                                                                 |
+| --------------------------- | ------- | -------------- | ------------------------------------------------------------------------------------------------------- |
+| `capsid_instances`          | gauge   | `state`        | Instances of the project                                                                                |
+| `capsid_gpus_held`          | gauge   | `kind`         | GPUs that its instances have                                                                            |
+| `capsid_unreadable_objects` | gauge   |                | Objects of its buckets whose bytes no online worker has                                                 |
+| `capsid_project_suspended`  | gauge   |                | 1 if the project is suspended, else 0                                                                   |
+| `capsid_usage_total`        | counter | `meter`, `gpu` | What the project has used, in the unit of the [meter](/docs/concepts/usage-and-budgets#what-is-counted) |
 
 Only the meter `gpu_seconds` has the label `gpu`.
 
@@ -94,14 +95,30 @@ For a class that an image backs, a shard counts the requests that reach its sand
 
 These have the labels `project` and `ledger`.
 
-| Metric                             | Type    | Meaning                                                                             |
-| ---------------------------------- | ------- | ----------------------------------------------------------------------------------- |
-| `capsid_ledger_appends_total`      | counter | Appends that a majority of the ledger's replicas acknowledged, one for each batch   |
-| `capsid_ledger_append_bytes_total` | counter | The bytes of the appended entries                                                   |
-| `capsid_ledger_stored_bytes`       | gauge   | What the ledger stores, with snapshots, as its sequencer last reported              |
-| `capsid_ledger_generation`         | gauge   | The ledger's generation, which rises each time its sequencer or its replicas change |
+| Metric                             | Type    | Meaning                                                                 |
+| ---------------------------------- | ------- | ----------------------------------------------------------------------- |
+| `capsid_ledger_appends_total`      | counter | Appends that a majority of the shard's replicas acknowledged            |
+| `capsid_ledger_append_bytes_total` | counter | The bytes of the appended entries                                       |
+| `capsid_ledger_stored_bytes`       | gauge   | What the ledger stores, with snapshots, as its sequencers last reported |
+| `capsid_ledger_shards`             | gauge   | The shards that the ledger has                                          |
 
-The sequencer's worker reports appends and sizes about every 2 seconds.
+The sequencers' workers report appends and sizes about every 2 seconds.
+
+## Volumes
+
+These have the labels `project` and `volume`.
+
+| Metric                              | Type  | Meaning                                                |
+| ----------------------------------- | ----- | ------------------------------------------------------ |
+| `capsid_volume_size_bytes`          | gauge | The volume's size                                      |
+| `capsid_volume_used_bytes`          | gauge | What is used of it                                     |
+| `capsid_volume_available_bytes`     | gauge | What programs without root can still write             |
+| `capsid_volume_inodes`              | gauge | How many files the filesystem can hold                 |
+| `capsid_volume_inodes_used`         | gauge | How many it holds                                      |
+| `capsid_volume_last_backup_seconds` | gauge | When the newest backup was made, in seconds since 1970 |
+
+A volume is measured every 30 seconds while a sandbox mounts it, and keeps its last values afterwards.
+Of a Docker volume, only the size it was created with is known.
 
 ## Shared addresses
 
@@ -118,33 +135,45 @@ The sum over `node` is the number of edges that have the address, which is 1 for
 
 Only `/v1/metrics` has these metrics.
 
-| Metric                              | Type    | Labels                  | Meaning                                                                                      |
-| ----------------------------------- | ------- | ----------------------- | -------------------------------------------------------------------------------------------- |
-| `capsid_worker_online`              | gauge   | `node`                  | 1 if a controller hears from the worker, else 0                                              |
-| `capsid_worker_memory_mib`          | gauge   | `node`                  | The memory of the worker that Capsid may use, in MiB                                         |
-| `capsid_worker_memory_reserved_mib` | gauge   | `node`                  | What instances on the worker reserve of it                                                   |
-| `capsid_worker_memory_granted_mib`  | gauge   | `node`                  | What they have now [beyond that](/docs/architecture/workers#promising-memory-more-than-once) |
-| `capsid_gpus`                       | gauge   | `node`, `kind`, `state` | GPUs of the worker                                                                           |
-| `capsid_gpu_busy_percent`           | gauge   | `node`, `gpu`, `kind`   | How much of the time the GPU was busy                                                        |
-| `capsid_gpu_memory_used_mib`        | gauge   | `node`, `gpu`, `kind`   | Memory in use on the GPU, in MiB                                                             |
-| `capsid_gpu_power_watts`            | gauge   | `node`, `gpu`, `kind`   | The power that the GPU draws                                                                 |
-| `capsid_gpu_temperature_celsius`    | gauge   | `node`, `gpu`, `kind`   | The GPU's temperature                                                                        |
-| `capsid_gpu_waiting`                | gauge   | `kinds`                 | Instances that wait for a GPU, by the kinds that they accept                                 |
-| `capsid_gpu_oldest_wait_seconds`    | gauge   | `kinds`                 | How long the first of them has waited                                                        |
-| `capsid_api_requests_total`         | counter | `route`, `status`       | Requests that this daemon answered                                                           |
+| Metric                              | Type    | Labels                  | Meaning                                                                                           |
+| ----------------------------------- | ------- | ----------------------- | ------------------------------------------------------------------------------------------------- |
+| `capsid_worker_online`              | gauge   | `node`                  | 1 if a controller hears from the worker, else 0                                                   |
+| `capsid_restore_held`               | gauge   | -                       | 1 from a restore until you [accept it](/docs/guides/back-up-a-cluster#accept-the-restore), else 0 |
+| `capsid_worker_memory_mib`          | gauge   | `node`                  | The memory of the worker that Capsid may use, in MiB                                              |
+| `capsid_worker_memory_reserved_mib` | gauge   | `node`                  | What instances on the worker reserve of it                                                        |
+| `capsid_worker_memory_granted_mib`  | gauge   | `node`                  | What they have now [beyond that](/docs/architecture/workers#promising-memory-more-than-once)      |
+| `capsid_gpus`                       | gauge   | `node`, `kind`, `state` | GPUs of the worker                                                                                |
+| `capsid_gpu_busy_percent`           | gauge   | `node`, `gpu`, `kind`   | How much of the time the GPU was busy                                                             |
+| `capsid_gpu_memory_used_mib`        | gauge   | `node`, `gpu`, `kind`   | Memory in use on the GPU, in MiB                                                                  |
+| `capsid_gpu_power_watts`            | gauge   | `node`, `gpu`, `kind`   | The power that the GPU draws                                                                      |
+| `capsid_gpu_temperature_celsius`    | gauge   | `node`, `gpu`, `kind`   | The GPU's temperature                                                                             |
+| `capsid_gpu_waiting`                | gauge   | `kinds`                 | Instances that wait for a GPU, by the kinds that they accept                                      |
+| `capsid_gpu_oldest_wait_seconds`    | gauge   | `kinds`                 | How long the first of them has waited                                                             |
+| `capsid_api_requests_total`         | counter | `route`, `status`       | Requests that this daemon answered                                                                |
 
 Workers measure their GPUs every 10 seconds, and a GPU that doesn't report its power or temperature has no value for it.
 `capsid_worker_online` leaves out workers that you revoked.
 
+## Backups of the cluster
+
+Only `/v1/metrics` has these metrics, and only while the cluster has [backups in a bucket](/docs/guides/back-up-a-cluster).
+
+| Metric                                | Type  | Meaning                                                     |
+| ------------------------------------- | ----- | ----------------------------------------------------------- |
+| `capsid_cluster_backup_failed`        | gauge | 1 if the last try to make a backup failed, else 0           |
+| `capsid_cluster_last_backup_seconds`  | gauge | When the newest backup was made, in seconds since 1970      |
+| `capsid_cluster_backup_size_bytes`    | gauge | What the files of the newest backup take together           |
+| `capsid_cluster_backup_missing_files` | gauge | Files that the newest backup lacks because no host had them |
+
 ## Label values
 
-| Metric                              | Label    | Values                                                                     |
-| ----------------------------------- | -------- | -------------------------------------------------------------------------- |
-| `capsid_instances`                  | `state`  | `pending`, `running`, `stopped`, `failed`, `unknown`, `deleting`           |
-| `capsid_function_calls`             | `state`  | `queued`, `running`                                                        |
-| `capsid_function_sandboxes`         | `state`  | `starting`, `idle`, `busy`, `retiring`                                     |
-| `capsid_function_calls_ended_total` | `result` | `returned`, `raised`, `timed_out`, `failed`, `cancelled`                   |
-| `capsid_route_requests_total`       | `status` | An HTTP status, such as `200`                                              |
-| `capsid_gpus`                       | `state`  | `free`, `held`, `unhealthy`, `withdrawn`, `unknown`                        |
-| `capsid_gpu_waiting`                | `kinds`  | The kinds of GPU that the instances ask for, or `any`                      |
-| `capsid_api_requests_total`         | `route`  | The pattern of the API path. Requests that match no pattern aren't counted |
+| Metric                              | Label    | Values                                                                          |
+| ----------------------------------- | -------- | ------------------------------------------------------------------------------- |
+| `capsid_instances`                  | `state`  | `pending`, `running`, `stopped`, `failed`, `interrupted`, `unknown`, `deleting` |
+| `capsid_function_calls`             | `state`  | `queued`, `running`                                                             |
+| `capsid_function_sandboxes`         | `state`  | `starting`, `idle`, `busy`, `retiring`                                          |
+| `capsid_function_calls_ended_total` | `result` | `returned`, `raised`, `timed_out`, `failed`, `cancelled`                        |
+| `capsid_route_requests_total`       | `status` | An HTTP status, such as `200`                                                   |
+| `capsid_gpus`                       | `state`  | `free`, `held`, `unhealthy`, `withdrawn`, `unknown`                             |
+| `capsid_gpu_waiting`                | `kinds`  | The kinds of GPU that the instances ask for, or `any`                           |
+| `capsid_api_requests_total`         | `route`  | The pattern of the API path. Requests that match no pattern aren't counted      |

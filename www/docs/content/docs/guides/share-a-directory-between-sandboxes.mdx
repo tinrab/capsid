@@ -3,25 +3,42 @@ title: Share a directory between sandboxes
 description: Mount one directory in several sandboxes with a workspace, where one writes and the others read, also when they run on different workers.
 ---
 
-A **workspace** is a small directory that several sandboxes mount at once, also from different workers.
-In this guide, one sandbox writes files into a workspace, and another one reads them as they arrive.
+In this guide, two sandboxes have the same directory: one writes files into it, and the other reads them as they arrive.
+It works like a shared folder, for programs that only know files, such as an agent that writes a draft and a second one that checks it.
 
-The files live in a **storage sandbox**, which runs the workspace service on a volume and can store many workspaces.
-You build its image, start it, and create a workspace in it.
+A **sandbox** is an isolated place where a program runs, in [Capsid](/docs) a small VM that starts from a Docker image.
+The shared directory is a **workspace**, which several sandboxes can mount at once, also on different hosts.
+Its files are in another sandbox, the **storage sandbox**, which serves them to the others and can store many workspaces.
+
+Releases don't include the image of the storage sandbox, so you build that from the source of Capsid, with Nix and Rust.
+If you don't need a directory, two other ways to share files work without this:
+
+- For files that are written once and read by name, use a [bucket](/docs/guides/share-files-with-a-bucket).
+- For large files that don't change, use a [dataset](/docs/guides/share-an-ai-model).
 
 ## Before you start
 
-You need:
+You need a [host with Capsid](/docs/installation) that runs Firecracker, the only runtime with workspaces, with 2 vCPUs, 4 GiB of memory, and 40 GiB of disk to spare while the image builds.
+Run the `capsid` commands there, in a root shell.
 
-- a [host with Capsid](/docs/installation) that runs Firecracker, the only runtime with workspaces, with 2 vCPUs, 4 GiB of memory, and 20 GiB of disk to spare while the image builds;
-- a checkout of Capsid at the version that the host runs, with Nix and Rust as in [Build and test](/docs/architecture/code-map#build-and-test), because no release has the image of the storage sandbox yet.
+To build from the source, you need an x86-64 Linux machine, which can be the same host, with:
 
-For large data that doesn't change, use a [dataset](/docs/guides/share-an-ai-model).
-For files that are written once and read by name, use a [bucket](/docs/guides/share-files-with-a-bucket).
+- `git`;
+- [Nix](https://nixos.org/download/) with flakes, which brings the C compiler and the libraries;
+- [rustup](https://rustup.rs/), which installs the version of Rust that the source names.
 
 ## Build the storage image
 
-In the checkout, build the workspace service and a static SFTP server into a folder:
+Get the source of the release that your host runs.
+`VERSION` is the number that `capsid version` prints there:
+
+```sh
+git clone --depth 1 --branch vVERSION https://github.com/tinrab/capsid capsid-source
+cd capsid-source
+```
+
+`nix develop` opens a shell with the tools.
+In it, build the two programs of the storage sandbox into a folder: the workspace service, and the SFTP server that sends the files to the other sandboxes:
 
 ```sh
 nix develop
@@ -40,15 +57,17 @@ COPY capsid-workspace sftp-server /bin/
 ENTRYPOINT ["/bin/capsid-workspace", "serve"]
 ```
 
-Copy the folder to the host if you built it elsewhere, and make an image from it there:
+Copy the folder to the host if you built it elsewhere.
+There, make an image from it with [`capsid build`](/docs/guides/build-an-image-from-a-dockerfile), which needs no Docker:
 
 ```sh
-capsid build workspace-storage -t workspace-storage --egress public
+capsid build workspace-storage -t workspace-storage
 ```
 
 ## Start the storage sandbox
 
-The storage sandbox keeps the files on a volume with quotas, which limit how much each workspace holds:
+The storage sandbox keeps the files on a [volume](/docs/concepts/storage#volumes), a disk with a name that outlives the sandbox.
+The volume's filesystem has quotas, which limit how much each workspace holds:
 
 ```sh
 capsid volume create shared-files --size 1GiB --filesystem ext4_quota
@@ -96,7 +115,7 @@ chapter one
 Reads aren't cached, so a reader sees each write at once.
 A write in `reader` fails.
 
-In a [manifest](/docs/reference/manifest), the same mount is:
+In a [manifest](/docs/reference/manifest), the file that describes a service or a job, the same mount is:
 
 ```toml
 [[workspaces]]
@@ -109,7 +128,7 @@ You can also attach a workspace to a sandbox that's already running, with [`caps
 
 ## Change the writer
 
-A workspace has one writer at a time.
+A workspace has one writer at a time, so that two sandboxes never overwrite each other's changes.
 While `scribe` has it, another sandbox that asks for `mode=rw` is refused with `workspace writer is still reserved or awaiting confirmed revocation`.
 Stop and remove the first writer, and start the next one:
 
@@ -149,9 +168,13 @@ Wait until `capsid workspace ls` no longer lists `handbook`, and remove the stor
 capsid stop file-store
 capsid rm file-store
 capsid volume rm shared-files --yes
+capsid image rm workspace-storage --yes
+capsid dataset rm build-src-workspace-storage --yes
+capsid volume rm build-cache --yes
 ```
 
-The image `workspace-storage` stays until `capsid image prune --all`, which removes every image that nothing uses.
+`build-cache` has the finished steps of all builds in the project, so leave it if you build other images.
+Delete the folders `workspace-storage` and `capsid-source` too.
 
 ## Next
 

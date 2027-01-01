@@ -1,0 +1,30 @@
+[package]
+name = "capsid-file"
+description = "Bounded file snapshots and descriptor-rooted writes behind capsid cp."
+version = "0.1.0-alpha.7"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/capsid-file"
+license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "copy", "filesystem", "snapshot"]
+categories = ["filesystem"]
+include.workspace = true
+
+[dependencies]
+base64.workspace = true
+capsid-core.workspace = true
+capsid-protocol.workspace = true
+rustix = { workspace = true, features = ["fs"] }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+rustix = { workspace = true, features = ["process"] }
+
+[lints]
+workspace = true

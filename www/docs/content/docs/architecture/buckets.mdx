@@ -44,6 +44,7 @@ The put fails if step 4 takes longer than a minute, plus one second for each 4 M
 Workers that already have the blob come first.
 The rest are picked by a hash of the project and the blob's digest, or at random if the digest isn't known yet.
 They're picked from the online workers that other hosts can reach, or from all online workers if none can be reached.
+A worker that is being drained isn't picked.
 
 A sandbox's own worker is the first holder of what the sandbox puts, so the bytes don't cross the network before they're stored once.
 
@@ -64,7 +65,8 @@ All parts are on the same holders, and the first holder joins them into one blob
 ## How a get is read
 
 The reader asks the leader for the object's row, which names the blob and its holders.
-It asks the holders that have the blob, starting with the ones that the leader heard from last.
+A sandbox's worker keeps that answer for 10 minutes, and uses it for gets that name the same ETag, so a database can read its files while the leader is out of reach.
+The reader asks the holders that have the blob, starting with the ones that the leader heard from last.
 If one fails, it asks the next.
 
 ### Who may ask a holder
@@ -83,19 +85,50 @@ Send those to a controller that runs a worker.
 
 ## When a holder is lost
 
-A holder that the leader hasn't heard from for a minute no longer counts.
+A holder that the leader hasn't heard from for a minute no longer counts, and neither does one that is being [drained](/docs/guides/drain-or-replace-a-host).
 The leader then takes these steps:
 
 1. It picks a new holder for each blob that has fewer than three holders that count.
 2. The new holder copies the blob from one that has it, and tells the leader.
    Workers check every 2 seconds whether they have blobs to copy.
-3. When three holders that count have the blob, the leader forgets the lost one.
+3. When three holders that count have the blob, or as many as there are other workers, the leader forgets the lost or drained one.
+
+A drained worker still serves the blobs that it has, so it can hold the only copy when the drain starts.
 
 If every holder of a blob is lost, the object's row is still there, but its bytes can't be read.
+`capsid bucket inspect` has the number of such objects as `unreadable`, and so does the metric [`capsid_unreadable_objects`](/docs/reference/metrics#projects).
+They can be read again when one of the holders comes back.
+Once you give up the last holder with `capsid cluster forget`, the leader has other workers fetch the blob from the newest [backup of the cluster](/docs/architecture/storage#backups-of-the-whole-cluster), if there is one that has it.
 
 If most of the holders of a put are out of reach, the put fails, and no row is written.
 
+## Damaged copies
+
+A disk can lose a file or change its bytes without an error.
+Each worker therefore reads all its copies again once in 30 days, a small share of them every hour, and compares them with their digests.
+
+A copy that is missing or differs no longer counts, and the leader has another one made from an intact copy.
+If there's no intact copy, the object counts as `unreadable`.
+What's left of the damaged one then stays on the worker for 30 days, at the path that its log names.
+
+A host without a cluster doesn't do this, since it has nothing to repair a copy from.
+
+## Buckets with many objects
+
+A project keeps up to a million objects in its buckets, and the time that a put, a delete, or a page of a listing takes doesn't depend on how many there are.
+
+- Each bucket's row counts its objects and their bytes, so nothing counts rows.
+- A listing starts at its prefix, and with a delimiter it skips what it has already summed up as one common prefix.
+
+Objects with the same content in one project are paid for once, by the bucket with the lowest ID that has one of them.
+
 ## How space is freed
+
+A database can [delete an object for an entry of its ledger](/docs/reference/guest-api-buckets#deleting-many).
+The leader writes down the shard and the index, and looks once a minute for objects that nothing holds up any more: the shard is past the entry, the one it was split from is gone, and no snapshot names the object.
+
+What the snapshots of a shard name is stored as differences.
+For each object, the leader keeps the first snapshot that named it and the first that didn't, so a snapshot of 10,000 files of which 3 are new writes 3 rows.
 
 When no object names a blob, the leader forgets its holders.
 
@@ -110,7 +143,7 @@ Both take a lock on the file, and the put renews the file's age under that lock,
 | Crate                  | What it holds                                                                       |
 | ---------------------- | ----------------------------------------------------------------------------------- |
 | `capsid-store`         | The rows of objects, in `buckets`, and the choice of holders, in `buckets::holders` |
-| `capsid-artifact`      | A holder's files: uploads, joins of parts, and the hourly sweep, in `blob`          |
+| `capsid-artifact`      | A holder's files: uploads, joins of parts, checks, and the hourly sweep, in `blob`  |
 | `capsid-guest-gateway` | The writer's and the reader's side, in `blobs`, and the S3 API, in `gateway::s3`    |
 | `capsid-cluster`       | The messages between hosts, and the copies to new holders, in `blobs`               |
 | `capsid-api`           | Puts and gets from the CLI and the HTTP API                                         |

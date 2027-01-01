@@ -12,10 +12,11 @@ removes its buckets.
 
 With `--cluster`, three controllers form one group, each with its own worker,
 and four more workers join. An object put through the leader lands on three
-of the seven workers, and reads back through a follower. A boto3
-multipart upload in a sandbox starts before the leader stops and completes
-after, and the object reads back through the new leader. When the workers
-that hold an object are lost, the object still reads, and others get copies.
+of the seven workers, and reads back through a follower. A worker that holds
+objects drains and is killed, and all of them still read. A boto3 multipart
+upload in a sandbox starts before the leader stops and completes after, and the
+object reads back through the new leader. When the workers that hold an object
+are lost, the object still reads, and others get copies.
 
 Requires `runsc` for the sandboxes.
 """
@@ -38,15 +39,18 @@ MIB = 1024 * 1024
 ENDPOINT = "http://127.0.0.1:7377"
 
 WRITER = """
-import json, capsid
+import json, capsidpy
 reports = capsidpy.Bucket("reports")
 written = reports.put("sandbox/note.txt", b"from a sandbox", content_type="text/plain",
                       metadata={"writer": "sdk"})
-print(json.dumps({"etag": written.etag, "buckets": capsidpy.buckets()}))
+reports.put("sandbox/old.txt", b"old")
+removal = reports.remove_many(["sandbox/old.txt", "sandbox/never.txt"])
+print(json.dumps({"etag": written.etag, "buckets": capsidpy.buckets(),
+                  "removed": removal.removed}))
 """
 
 READER = """
-import json, capsid
+import json, capsidpy
 reports = capsidpy.Bucket("reports")
 data = reports.get("sandbox/note.txt").decode()
 try:
@@ -277,7 +281,7 @@ def objects_and_cli(report, session, root):
 
 def python_and_packages(session, root, args):
     """The gVisor Python image, and the dataset of boto3 and the SDK."""
-    session.import_image(args.python_layout, "python", runtime="gvisor")  # fmt: skip
+    session.import_image(args.python_layout, "python")
     packages = root / "packages"
     shutil.copytree(S3_CLIENTS, packages, symlinks=True)
     shutil.copytree(REPO / "sdk/python/capsidpy", packages / "capsidpy")
@@ -303,6 +307,7 @@ def sandboxes(report, session, root, args):
     report.check(
         "a sandbox writes through the SDK and another reads through a read binding",
         written["buckets"] == ["reports"]
+        and written["removed"] == 1
         and read == {"data": "from a sandbox", "refused": "permission_denied"}
         and head["metadata"] == {"writer": "sdk"},
     )
@@ -335,6 +340,34 @@ def single(args):
             all(bucket["name"] != "limited" for bucket in session.json("bucket", "ls")),
         )
         report.succeed()
+
+
+def drained_holder(report, session, cluster, project):
+    """Drains the first worker once it holds an object, and kills it."""
+    leaving = cluster.workers[0]
+    objects = {}
+
+    def lands():
+        name = f"moved-{len(objects)}"
+        objects[name] = os.urandom(1024)
+        raw(
+            session, "bucket", "object", "put", "shared", name, "-",
+            input=objects[name],
+        )  # fmt: skip
+        return blob(leaving, project, objects[name]).is_file()
+
+    session.wait(lands, 60, description="an object that the worker holds")
+    session.command("cluster", "drain", leaving.node, "--timeout", "120s")
+    cluster.kill(0)
+    read = {
+        name: raw(session, "bucket", "object", "get", "shared", name, "-").stdout
+        for name in objects
+    }
+    bucket = session.json("bucket", "inspect", "shared")
+    report.check(
+        "a drained worker leaves without an object that only it could read",
+        read == objects and bucket["unreadable"] == 0,
+    )
 
 
 def cluster(args):
@@ -382,6 +415,8 @@ def cluster(args):
         follower = controllers.followers()[0]
         read = raw(follower, "bucket", "object", "get", "shared", "one", "-").stdout
         report.check("a follower reads an object put through the leader", read == data)
+        drained_holder(report, current, cluster, project)
+        holders = holding(lambda node: node.running)
 
         python_and_packages(current, report.root, args)
         current.command(

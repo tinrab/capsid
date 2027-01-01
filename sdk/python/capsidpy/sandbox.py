@@ -23,6 +23,7 @@ from capsidpy.errors import CapsidError, Internal, NotFound, TimedOut
 from capsidpy.forward import Forward
 from capsidpy.guest import _milliseconds, _segment
 from capsidpy.host import Cli, cli_failure
+from capsidpy.image import Image, build
 
 # The main process waits until it is stopped, with any image's /bin/sh.
 IDLE = "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done"
@@ -33,7 +34,7 @@ STOP_TIMEOUT = 60
 
 CHECKPOINT_TIMEOUT = 300
 
-# The CLI waits for the sandbox's layer, then for the image build.
+# The CLI waits for the sandbox's layer.
 COMMIT_TIMEOUT = 2400
 
 EXPORT_TIMEOUT = 660
@@ -345,14 +346,24 @@ class Link:
             self.sandbox.cli.client().call("POST", path)
 
 
-def _give_up(cli, name, request):
+def _give_up(cli, name, request, error):
     """Cancel a run that found no place, and say what it waited for."""
-    reason = "it took too long to start"
+    reason = str(error)
     for waiting in cli.json("pending"):
         if waiting["request_id"] == request:
             reason = waiting["blocked"]["reason"]
             cli.output("cancel", request)
-    return f"{name} didn't start within {START_TIMEOUT} s: {reason}"
+    return f"{name} didn't start: {reason}"
+
+
+def _egress_flags(egress, allow_hosts, secret_hosts):
+    """What a sandbox may reach, as flags."""
+    flags = [] if egress is None else ["--egress", egress]
+    for host in allow_hosts:
+        flags += ["--allow-host", host]
+    for secret in secret_hosts:
+        flags += ["--secret-host", secret]
+    return flags
 
 
 class Sandbox:
@@ -367,7 +378,7 @@ class Sandbox:
     @classmethod
     def create(
         cls,
-        image: str,
+        image: str | Image,
         *,
         name: str | None = None,
         cpus: int = 1,
@@ -378,13 +389,16 @@ class Sandbox:
         datasets: "Mapping[str, str | Dataset] | None" = None,
         volumes: Mapping[str, str] | None = None,
         runtime: str | None = None,
-        egress: str = "none",
+        egress: str | None = None,
+        allow_hosts: Iterable[str] = (),
+        secret_hosts: Iterable[str] = (),
         env: Mapping[str, str] | None = None,
         secrets: Mapping[str, str] | None = None,
         secret_files: Mapping[str, str] | None = None,
         workdir: str | None = None,
         node: str | None = None,
         labels: Mapping[str, str] | None = None,
+        tags: Mapping[str, str] | None = None,
         lifetime: float | None = None,
         sleep_after: float | None = None,
         standby: str = "none",
@@ -398,7 +412,7 @@ class Sandbox:
         allow: Iterable[str] = (),
         cli: Cli | None = None,
     ) -> Self:
-        """Start a sandbox from an image and wait until it runs.
+        """Start a sandbox from an image, which an `Image` builds first, and wait until it runs.
 
         `secrets` maps environment names, and `secret_files` file names under
         /run/capsid/secrets, to secrets of the project by name (`NAME`, or
@@ -415,24 +429,34 @@ class Sandbox:
         sleep to make room for others. With `screen`, its image has a VNC server
         on port 5900, which a route with screens shows. With `containers`, it can
         run containers of its own, as BuildKit and Podman do. It runs on a worker that
-        has every label of `labels`, or on `node`. `gpu` takes kinds and a
+        has every label of `labels`, or on `node`. `tags` are your own, by which
+        `Sandbox.find` finds it. `gpu` takes kinds and a
         number, as in `"a100-40gb,a100-80gb:2"`. The `runtime` is Firecracker,
         or gVisor with a GPU or if no worker has KVM.
         `datasets` maps directories to datasets, and `volumes` maps directories
         to the project's volumes by name. On the private `network`, it provides
         the `provide` services and calls the `allow` ones, each as
         `SERVICE:PORT`.
+
+        Outside, it reaches nothing, everything with `egress="public"`, or only
+        `allow_hosts`, each as `HOST[:PORT]` or with `*.` in front for the hosts
+        below it. `secret_hosts`, each as `[ENV=]SECRET@HOST[:PORT][:FORM]`, are
+        hosts at which Capsid adds a secret of the project to each request, so
+        that programs in the sandbox use it but can't read it. They go with
+        `allow_hosts`, with `egress="public"`, or alone.
         """
         cli = cli or Cli.default()
         name = name or f"sandbox-{uuid.uuid4().hex[:12]}"
         request = str(uuid.uuid4())
+        if isinstance(image, Image):
+            image = build(image, runtime, cli)
         command: list[object] = ["run", "-d", "--name", name]
         command += ["--request-id", request]
         command += ["--entrypoint", "/bin/sh", "--pull", "missing", "--cpus", cpus]
         command += ["--memory-mib", memory_mib, "--writable-mib", writable_mib]
         if memory_reserve_mib is not None:
             command += ["--memory-reserve-mib", memory_reserve_mib]
-        command += ["--egress", egress]
+        command += _egress_flags(egress, allow_hosts, secret_hosts)
         if runtime is not None:
             command += ["--runtime", runtime]
         if gpu is not None:
@@ -453,6 +477,8 @@ class Sandbox:
             command += ["--node", node]
         for key, value in (labels or {}).items():
             command += ["--label", f"{key}={value}"]
+        for key, value in (tags or {}).items():
+            command += ["--tag", f"{key}={value}"]
         if lifetime is not None:
             command += ["--lifetime", f"{_milliseconds(lifetime)}ms"]
         if screen:
@@ -475,9 +501,9 @@ class Sandbox:
         command += [flag for port in allow for flag in ("--allow-service", port)]
         command += [image, "--", "-c", IDLE]
         try:
-            cli.output(*command, timeout=START_TIMEOUT)
+            cli.output(*command)
         except TimedOut as error:
-            raise SandboxError(_give_up(cli, name, request)) from error
+            raise SandboxError(_give_up(cli, name, request, error)) from error
         sandbox = cls(cli, name, workdir)
         sandbox._wait_running()
         return sandbox
@@ -491,6 +517,18 @@ class Sandbox:
         sandbox._wait_running(timeout=0)
         return sandbox
 
+    @classmethod
+    def find(
+        cls, *, tags: Mapping[str, str] | None = None, cli: Cli | None = None
+    ) -> list[dict[str, Any]]:
+        """The records of the project's instances, or of those with all of `tags`."""
+        flags = [
+            flag
+            for key, value in (tags or {}).items()
+            for flag in ("--tag", f"{key}={value}")
+        ]
+        return (cli or Cli.default()).json("ps", *flags)
+
     def __enter__(self) -> Self:
         return self
 
@@ -503,6 +541,38 @@ class Sandbox:
     def inspect(self) -> dict[str, Any]:
         """The instance record: `id`, `attempt`, `worker`, `observed`, and the spec."""
         return self.cli.json("inspect", self.name)
+
+    def update(
+        self,
+        *,
+        lifetime: "float | Literal['never'] | None" = None,
+        sleep_after: "float | Literal['never'] | None" = None,
+        tags: Mapping[str, str | None] | None = None,
+        egress: str | None = None,
+        allow_hosts: Iterable[str] = (),
+        secret_hosts: Iterable[str] = (),
+        deny_hosts: Iterable[str] = (),
+    ) -> None:
+        """Change the sandbox, and return once it runs with the change.
+
+        `lifetime` (seconds) counts from now, and `sleep_after` (seconds) is how
+        long it idles before it sleeps; both also take `"never"`. A tag of `None`
+        goes away. `allow_hosts` and `secret_hosts` add to what the sandbox
+        reaches, `deny_hosts` takes hosts away with the secrets there, and
+        `egress` replaces everything: `"closed"` or `"public"`. A sandbox that
+        started with `egress="none"` has no network card, so its egress stays.
+        """
+        command = ["set", self.name]
+        for flag, value in (("--lifetime", lifetime), ("--sleep-after", sleep_after)):
+            if value is not None:
+                text = value if value == "never" else f"{_milliseconds(value)}ms"
+                command += [flag, text]
+        for key, value in (tags or {}).items():
+            command += ["--tag", f"{key}-" if value is None else f"{key}={value}"]
+        command += _egress_flags(egress, allow_hosts, secret_hosts)
+        for host in deny_hosts:
+            command += ["--deny-host", host]
+        self.cli.output(*command)
 
     def exec(
         self,
@@ -596,14 +666,15 @@ class Sandbox:
         self.cli.output("cp", f"{self.name}:{self._path(remote)}", local)
 
     def commit(self, name: str) -> str:
-        """Save the sandbox's file changes as an image named `name`, and return the name.
+        """Save the sandbox's file changes as a version of the image `name`, and return it,
+        such as `tools@3`.
 
         The sandbox pauses while its changes are read, then resumes. The
         image runs the sandbox's command and keeps its base image's
-        environment; the build that prepares it runs before this returns.
+        environment.
         """
-        self.cli.output("commit", self.name, name, timeout=COMMIT_TIMEOUT)
-        return name
+        made = self.cli.json("commit", self.name, name, timeout=COMMIT_TIMEOUT)
+        return f"{made['name']}@{made['number']}"
 
     def checkpoint(
         self,
@@ -700,7 +771,8 @@ class Sandbox:
         try:
             self.cli.output("stop", self.name, timeout=STOP_TIMEOUT)
         except CapsidError:
-            if self._observed() not in ("stopped", "failed", "removed"):
+            ended = ("stopped", "failed", "interrupted", "removed")
+            if self._observed() not in ended:
                 raise
 
     def remove(self) -> None:
@@ -740,7 +812,13 @@ class Sandbox:
             observed = instance["observed"]
             if observed["kind"] == "running":
                 return instance
-            if observed["kind"] in ("stopped", "failed", "unknown", "removed"):
+            if observed["kind"] in (
+                "stopped",
+                "failed",
+                "interrupted",
+                "unknown",
+                "removed",
+            ):
                 raise SandboxError(
                     f"sandbox {self.name} is {observed['kind']}: {json.dumps(observed)}"
                 )

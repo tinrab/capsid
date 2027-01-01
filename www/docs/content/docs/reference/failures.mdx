@@ -50,6 +50,9 @@ These codes aren't the code of a category, or have a second meaning:
 
 | Exit code | When                                                                                                                       |
 | --------- | -------------------------------------------------------------------------------------------------------------------------- |
+| 20        | `capsid check` found operations that contradict each other                                                                 |
+| 21        | The database that `capsid check` tested didn't serve again after a fault                                                   |
+| 22        | `capsid check` couldn't tell whether there are any                                                                         |
 | 75        | The daemon stopped for a reason that a restart clears                                                                      |
 | 124       | A job run reached its `timeout_ms`, or a command the `--timeout` of `capsid exec`                                          |
 | 125       | A program, a job run, or a job group ended without a known status, or a job run failed before its program had one          |

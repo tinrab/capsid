@@ -1,0 +1,23 @@
+#[cfg(test)]
+use capsid_core::millis;
+use capsid_model::time::UnixMillis;
+
+#[cfg(not(test))]
+pub(crate) fn now() -> UnixMillis {
+    UnixMillis::now()
+}
+
+// The time of a test follows the clock of its runtime, which a simulation
+// pauses.
+#[cfg(test)]
+pub(crate) fn now() -> UnixMillis {
+    use std::sync::OnceLock;
+
+    use tokio::time::Instant;
+
+    static START: OnceLock<(Instant, UnixMillis)> = OnceLock::new();
+
+    let now = Instant::now();
+    let (start, at) = START.get_or_init(|| (now, UnixMillis::now()));
+    UnixMillis::from_ms(at.as_ms() + millis(now.saturating_duration_since(*start)))
+}

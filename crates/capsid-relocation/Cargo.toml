@@ -1,0 +1,42 @@
+[package]
+name = "capsid-relocation"
+description = "Moves Capsid sandboxes between workers and restarts them after a worker fails, with checkpoints."
+version = "0.1.0-alpha.7"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/capsid-relocation"
+license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "migration", "checkpoint", "restart"]
+categories = ["virtualization"]
+include.workspace = true
+
+[dependencies]
+capsid-attempt.workspace = true
+capsid-checkpoint.workspace = true
+capsid-cluster-registry.workspace = true
+capsid-controller.workspace = true
+capsid-core.workspace = true
+capsid-error.workspace = true
+capsid-fault.workspace = true
+capsid-host.workspace = true
+capsid-model.workspace = true
+capsid-placement.workspace = true
+capsid-protocol.workspace = true
+capsid-store.workspace = true
+capsid-transfer.workspace = true
+capsid-volume.workspace = true
+capsid-worker.workspace = true
+capsid-worker-journal.workspace = true
+
+[dev-dependencies]
+capsid-cluster-protocol.workspace = true
+capsid-cluster-registry = { workspace = true, features = ["testing"] }
+capsid-controller = { workspace = true, features = ["testing"] }
+capsid-store = { workspace = true, features = ["testing"] }
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

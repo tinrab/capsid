@@ -7,11 +7,7 @@ $B mount -t sysfs sysfs /sys
 $B mkdir -p /input /work
 $B mount -t ext4 -o ro /dev/vdb /input
 $B mount -t ext4 /dev/vdc /work
-set -- --archive /input/image.tar
-if test -f /input/reference; then
-    set -- "$@" --reference "$(/bin/busybox cat /input/reference)"
-fi
-if /sbin/capsid-builder "$@"; then
+if /sbin/capsid-builder; then
     $B sync
     $B umount /work
     $B umount /input

@@ -1,0 +1,38 @@
+[package]
+name = "capsid-recovery"
+description = "Checks a Capsid node's state after a restart and inventories what a lost worker left behind."
+version = "0.1.0-alpha.7"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/capsid-recovery"
+license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "recovery"]
+categories = ["filesystem"]
+include.workspace = true
+
+[dependencies]
+capsid-authority.workspace = true
+capsid-core.workspace = true
+capsid-disk.workspace = true
+capsid-error.workspace = true
+capsid-host.workspace = true
+capsid-model.workspace = true
+capsid-protocol.workspace = true
+capsid-proxy.workspace = true
+capsid-publication.workspace = true
+capsid-store.workspace = true
+capsid-worker.workspace = true
+capsid-worker-journal.workspace = true
+rustix = { workspace = true, features = ["process"] }
+serde.workspace = true
+
+[dev-dependencies]
+capsid-host = { workspace = true, features = ["testing"] }
+capsid-store = { workspace = true, features = ["testing"] }
+rusqlite.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

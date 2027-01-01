@@ -48,7 +48,7 @@ lint fix="false" package="" features="all":
     cargo xtask api-schema --check
     if command -v pnpm >/dev/null; then
         node sdk/typescript/sdk/scripts/generate.ts --check
-        node capsid-screen/viewer/scripts/generate.ts --check
+        node crates/capsid-screen/viewer/scripts/generate.ts --check
         pnpm --silent turbo run lint typecheck format:check --output-logs=errors-only
     fi
     cargo clippy "${scope[@]}" --all-targets "${features[@]}" --locked "${fixes[@]}" -- -D warnings
@@ -143,7 +143,17 @@ test-function-snapshots *args:
 test-snapshots *args:
     {{ python }} scripts/test_snapshots.py "$@"
 
-# Drive a ledger on workers as the operator: batches, binary entries, reads and follows, `tail`, `expect_next`, retries by request ID, claims and epochs, snapshots and trims, and removal.
+# Drive the SDKs against `capsid sim`: ledgers, replicas, a SQLite state, kills, and handovers, without a VM.
+[positional-arguments]
+test-sim *args:
+    {{ python }} scripts/test_sim.py "$@"
+
+# Test the databases of examples/databases with `capsid check sim`, and versions of them with one mistake each, which have to be found.
+[positional-arguments]
+test-check *args:
+    {{ python }} scripts/test_check.py "$@"
+
+# Drive a ledger on workers as the operator: lines, binary entries, reads and follows, `tail`, `expect_next`, retries by request ID, claims and epochs, snapshots and trims, and removal.
 [positional-arguments]
 test-ledgers *args:
     {{ python }} scripts/test_ledgers.py "$@"
@@ -218,6 +228,11 @@ test-warm-sandbox-pools *args:
 test-pool-cluster *args:
     {{ python }} scripts/test_pool_cluster.py "$@"
 
+# Reach only the allowed hosts, with secrets that requests get outside the sandbox.
+[positional-arguments]
+test-egress-policies *args:
+    {{ python }} scripts/test_egress_policies.py "$@"
+
 # Claim warm sandboxes with and without `--no-egress` in a disposable network namespace.
 [positional-arguments]
 test-claim-egress *args:
@@ -227,6 +242,11 @@ test-claim-egress *args:
 [positional-arguments]
 test-cluster-up *args:
     {{ python }} scripts/test_cluster_up.py "$@"
+
+# Restart the daemon of an Ubuntu VM with a sandbox, a service, and a job, reboot it, and cut its power; needs `just release`, nested KVM, and a network.
+[positional-arguments]
+test-reboot *args:
+    {{ python }} scripts/test_reboot.py "$@"
 
 # Batches, canaries with promotion, automatic revert, liveness restarts, and command readiness.
 [positional-arguments]
@@ -277,9 +297,9 @@ build-batch-image output:
 
 # Build the image of `capsid browser` as an OCI layout archive with Docker buildx.
 build-browser-image output:
-    docker buildx build --output type=oci,dest={{ output }} capsid/src/browser/image
+    docker buildx build --output type=oci,dest={{ output }} crates/capsid/src/browser/image
 
-# Run one of the examples, `chat`, `batch`, `platform`, `rooms`, or `databases`, as their users would.
+# Run one of the examples, `chat`, `batch`, `platform`, `rooms`, `databases`, or `quorum`, as their users would.
 [positional-arguments]
 test-examples *args:
     {{ python }} scripts/test_examples.py "$@"
@@ -373,17 +393,6 @@ test-workspace-workflow *args:
 test-network report_dir *args:
     {{ python }} scripts/test_all.py --only network --report-dir "$@"
 
-# Exercise the host proxy, committed accounting reply loss, and retained cleanup without VMs.
-[positional-arguments]
-test-egress-proxy *args:
-    cargo build --locked --package capsid-daemon --example egress_proxy --jobs 4
-    {{ python }} scripts/test_egress_proxy.py "$@"
-
-# Exercise one case of restricted egress, such as `--case workloads`; some need a fault-injection build.
-[positional-arguments]
-test-restricted-network *args:
-    {{ python }} scripts/test_restricted_network.py "$@"
-
 # Exercise local connection autoscaling with two small guests; a fault-injection build adds the fault cases.
 [positional-arguments]
 test-autoscale *args:
@@ -474,6 +483,11 @@ test-usage *args:
 test-volumes *args:
     {{ python }} scripts/test_volumes.py "$@"
 
+# Slow, fill, and fail a volume, and lose what no program synced.
+[positional-arguments]
+test-disk-faults *args:
+    {{ python }} scripts/test_disk_faults.py "$@"
+
 # Forget a lost worker and bring its sandbox, service, and job back on another.
 [positional-arguments]
 test-worker-loss *args:
@@ -483,6 +497,11 @@ test-worker-loss *args:
 [positional-arguments]
 test-cluster-snapshots *args:
     {{ python }} scripts/test_cluster_snapshots.py "$@"
+
+# Back a cluster up to an S3 bucket, and bring it back on new hosts.
+[positional-arguments]
+test-offsite *args:
+    {{ python }} scripts/test_offsite.py "$@"
 
 # Lose controllers, certificates, and hosts, and bring the cluster back.
 [positional-arguments]
@@ -543,11 +562,6 @@ test-remote-ingress *args:
 [positional-arguments]
 test-egress *args:
     {{ python }} scripts/test_egress.py "$@"
-
-# Kill supervisors at network setup and cleanup boundaries and check cleanup through the CLI.
-[positional-arguments]
-test-egress-faults *args:
-    {{ python }} scripts/test_egress_faults.py "$@"
 
 # Exercise private DNS, TCP authorization, PostgreSQL, and cleanup.
 [positional-arguments]

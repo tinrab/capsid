@@ -1,15 +1,21 @@
 ---
-title: Give a sandbox a GPU
+title: Run a sandbox with an NVIDIA GPU
 description: Give a Capsid sandbox an NVIDIA GPU under gVisor or Docker, choose its kind, allow GPUs in a project, and take a GPU out of service.
 ---
 
-A sandbox can have one or more NVIDIA GPUs of its [worker](/docs/concepts/clusters#roles), the host that runs it, and no other sandbox uses them until it stops.
-In this guide, you check which GPUs your cluster has, run a program on one, and let another project use them.
+In this guide, you run a CUDA program in an isolated sandbox on a host with an NVIDIA GPU, choose which GPU it gets, and let a team use a limited number of GPUs.
+
+A **sandbox** is the isolated place where a program runs, and [Capsid](/docs) starts it from a Docker image.
+It can have one or more whole GPUs of its **worker**, the [host that runs it](/docs/concepts/clusters#roles), and no other sandbox uses them until it stops.
+Capsid keeps track of who has which GPU, and makes a program wait while all are taken.
 
 ## Before you start
 
 You need a worker with an NVIDIA GPU, NVIDIA's driver, and `nvidia-smi`.
-Firecracker can't give a VM a GPU, so [add another runtime](/docs/guides/add-a-runtime) to that worker:
+Run the commands on a [host with Capsid](/docs/installation), in a root shell.
+
+Capsid usually runs sandboxes in Firecracker, which can't give a VM a GPU.
+So [add another runtime](/docs/guides/add-a-runtime), a different way to isolate a program, to the worker with the GPU:
 
 - `gvisor`, for code that you don't trust;
 - `docker`, for images that you trust, which also needs the NVIDIA Container Toolkit with its CDI files.
@@ -34,8 +40,9 @@ capsid run --rm --runtime gvisor --gpu any --memory-mib 8192 \
   python3 -c 'import ctypes; print(ctypes.CDLL("libcuda.so.1").cuInit(0))'
 ```
 
-A `0` means that CUDA works.
+The program loads CUDA's library and starts it, and a `0` means that CUDA works.
 The image doesn't need the driver's libraries, because Capsid adds those of the worker.
+It does need what your program uses on top of them, such as PyTorch or the CUDA toolkit, as with Docker.
 
 To choose a kind, name the ones you accept, the best one first.
 `:2` asks for two GPUs:
@@ -46,7 +53,9 @@ capsid run --rm --runtime gvisor --gpu h100-80gb,a100-80gb:2 --memory-mib 8192 \
 ```
 
 If no GPU is free, the run waits, and `capsid pending` says what it's waiting for.
-[GPUs](/docs/concepts/gpus#kinds) shows the other ways to ask, and a manifest has [`[resources.gpu]`](/docs/reference/manifest#gpus).
+[GPUs](/docs/concepts/gpus#kinds) shows the other ways to ask.
+
+A service or a job, which Capsid runs from a file, asks for a GPU in [`[resources.gpu]`](/docs/reference/manifest#gpus) of that file, its manifest.
 
 ## Choose a runtime
 
@@ -66,8 +75,9 @@ A stopped Docker sandbox keeps its GPU until you remove it, and a gVisor sandbox
 
 ## Let a project use GPUs
 
-The project `default` can use every GPU.
-Others can't use any until their [profile](/docs/concepts/profiles) lists the kinds and how many they may have:
+A [project](/docs/concepts/projects) is a space with its own sandboxes and limits, for a team or a customer.
+You're in the project `default`, which can use every GPU.
+Others can't use any until their [profile](/docs/concepts/profiles), a named set of limits, lists the kinds and how many they may have:
 
 ```sh
 capsid profile put with-gpus --runtimes firecracker,gvisor \
@@ -75,12 +85,21 @@ capsid profile put with-gpus --runtimes firecracker,gvisor \
 capsid project create vision --profile with-gpus
 ```
 
+Name the kinds that `capsid node gpus` shows for your hosts.
 A project with this profile can have 8 GPUs at a time, of which 2 can be H100s.
 It can use them under gVisor only.
 For Docker, add `docker` to `--runtimes`, and `--gpu-runtimes gvisor,docker`.
 
+To work in the project, name it with `--project`:
+
+```sh
+capsid --project vision run --rm --runtime gvisor --gpu any --memory-mib 8192 \
+  docker.io/library/python:3.13-slim -- nvidia-smi
+```
+
 ## Take a GPU out of service
 
+When a card misbehaves, or you want to remove it, keep new programs off it.
 Use the UUID that `capsid node gpus` shows:
 
 ```sh
@@ -88,6 +107,7 @@ capsid node withdraw-gpu GPU_UUID --reason "fan is loud"
 capsid node return-gpu GPU_UUID
 ```
 
+The reason appears in `capsid node gpus`.
 Programs already on a withdrawn GPU keep running, and no new ones start on it.
 
 A GPU that fails is taken out of service [automatically](/docs/architecture/scheduling#gpus).
@@ -104,6 +124,6 @@ capsid profile rm with-gpus
 
 ## Next
 
-- [Serve an AI model from Python](/docs/guides/serve-an-ai-model): answer requests with a model on a GPU.
+- [Serve an AI model on a GPU from Python](/docs/guides/serve-an-ai-model): answer requests with a model on a GPU.
 - [Share an AI model between sandboxes](/docs/guides/share-an-ai-model): download the weights once.
-- [Run a batch of jobs](/docs/guides/run-a-batch-of-jobs): spread work over many GPUs.
+- [Run a batch of jobs in parallel](/docs/guides/run-a-batch-of-jobs): spread work over many GPUs.

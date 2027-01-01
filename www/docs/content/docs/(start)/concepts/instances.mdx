@@ -67,6 +67,9 @@ A restart policy changes that:
 - `on_failure` starts it again when it has failed.
 - `unless_stopped` always starts it again, until you stop it.
 
+Both also start it again after its host lost power.
+A [reboot](/docs/architecture/failures#a-host-restarts) stops nothing that can sleep: Capsid saves your sandboxes first, and wakes them afterwards.
+
 Each start is an **attempt**, and `capsid attempts NAME` lists them.
 The files stay from one attempt to the next.
 
@@ -92,6 +95,25 @@ If you run `capsid stop` instead, Capsid throws the saved memory away, and the n
 
 In a cluster, a second worker can keep a copy of the sandbox, its [standby](/docs/concepts/checkpoints#standby), and take over if the first worker is lost.
 
+## Change a running sandbox
+
+`capsid set` changes a sandbox while it runs, sleeps, or is stopped:
+
+```sh
+capsid set agent --lifetime 2h --sleep-after never --tag user=ana
+capsid set agent --allow-host pypi.org
+```
+
+- `--lifetime` stops the sandbox this long from now, and `never` lets it run on.
+  A later start gives it the same time again.
+- `--sleep-after` says after how much idle time it sleeps.
+- `--tag` sets a tag, and `--tag user-` removes it.
+  `capsid ps --tag user=ana` lists the sandboxes that have it.
+- `--allow-host`, `--deny-host`, `--secret-host`, and `--egress` change [what it can reach](/docs/reference/egress#change-a-running-sandbox).
+
+A sandbox that a workload, a pool, or a function runs is changed there instead.
+A project's [profile](/docs/concepts/profiles) can limit how long a sandbox runs, counted from its start, so extending it again and again doesn't get around that.
+
 ## Output
 
 `capsid logs` shows what your program prints.
@@ -104,7 +126,7 @@ Describe the program in a [manifest](/docs/reference/manifest) when you need mor
 
 ## Next
 
-- [Let idle sandboxes sleep](/docs/guides/let-idle-sandboxes-sleep)
+- [Put idle sandboxes to sleep and wake them on demand](/docs/guides/let-idle-sandboxes-sleep)
 - [Keep a sandbox running when its host dies](/docs/guides/survive-the-loss-of-a-host)
 - [Options of `capsid run`](/docs/reference/cli/sandboxes#capsid-run)
 - [Sleep and standby](/docs/reference/sleep-and-standby): what counts as idle, and what can't sleep

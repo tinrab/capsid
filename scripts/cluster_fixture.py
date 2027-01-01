@@ -355,7 +355,7 @@ class Controller(CliSession):
         return not self.json("keyring", "inspect")["sealed"]
 
 
-def sandbox(session, name, node, volume=False):
+def sandbox(session, name, node, *options, volume=False):
     """Run a sandbox on `node`, with a file in a volume if asked for one."""
     mounts = ()
     if volume:
@@ -364,7 +364,7 @@ def sandbox(session, name, node, volume=False):
         )
         mounts = ("--mount", f"volume={name}-data,target=/data")
     session.command(
-        *("run", "-d", "--node", node, "--name", name, *mounts),
+        *("run", "-d", "--node", node, "--name", name, *mounts, *options),
         *("--memory-mib", "128", "--writable-mib", "32"),
         *("--entrypoint", "/bin/busybox", "base", "--", "sleep", "3600"),
     )

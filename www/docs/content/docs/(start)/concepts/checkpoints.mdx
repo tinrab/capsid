@@ -83,6 +83,7 @@ None of this works for a sandbox that has a GPU, runs with `--rm`, mounts a [wor
 
 A checkpoint works only on hosts with the same CPU model.
 In `firecracker`, they also need the same kernel and Firecracker version, and in `gvisor` the same releases of gVisor and Capsid.
+Only the host that made it can have a newer kernel by then.
 Don't use it as a backup: after an upgrade, it may not start.
 
 A checkpoint takes disk for the memory in use, the files the sandbox wrote, and a copy of each volume, all of them compressed.
@@ -96,8 +97,8 @@ It contains whatever was in memory, so whoever can fork it can read the secrets 
 
 ## Next
 
-- [Checkpoint and fork a sandbox](/docs/guides/checkpoint-and-fork) goes through it step by step.
-- [Let idle sandboxes sleep](/docs/guides/let-idle-sandboxes-sleep) sets up sleep for a sandbox and a service.
+- [Checkpoint a running sandbox and fork copies of it](/docs/guides/checkpoint-and-fork) goes through it step by step.
+- [Put idle sandboxes to sleep and wake them on demand](/docs/guides/let-idle-sandboxes-sleep) sets up sleep for a sandbox and a service.
 - [Keep a sandbox running when its host dies](/docs/guides/survive-the-loss-of-a-host) keeps a standby and measures what's lost.
 - [Sleep and standby](/docs/reference/sleep-and-standby) lists the fields, defaults, and limits.
 - [How checkpoints work](/docs/architecture/checkpoints) explains capture, restore, and matching hosts.

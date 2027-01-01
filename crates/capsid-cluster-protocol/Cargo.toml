@@ -1,0 +1,35 @@
+[package]
+name = "capsid-cluster-protocol"
+description = "The wire protocol between Capsid nodes: routes, size limits, and enrollment, renewal, and session messages."
+version = "0.1.0-alpha.7"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/capsid-cluster-protocol"
+license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "protocol", "cluster", "rpc"]
+categories = ["network-programming"]
+include.workspace = true
+
+[dependencies]
+capsid-client.workspace = true
+capsid-core.workspace = true
+capsid-error.workspace = true
+capsid-host.workspace = true
+capsid-identity.workspace = true
+capsid-model.workspace = true
+capsid-p2p.workspace = true
+capsid-placement.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "server", "http1", "http2"] }
+hyper-util = { workspace = true, features = ["service", "tokio"] }
+rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "io-util", "sync", "time"] }
+tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
+
+[lints]
+workspace = true

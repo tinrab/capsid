@@ -1,0 +1,89 @@
+use std::process::{Command, Stdio};
+
+use capsid_attempt::SupervisorConfig;
+use capsid_core::files;
+use capsid_error::{Error, Result};
+use capsid_host::StateRoot;
+use capsid_image::Owners;
+use capsid_model::AttemptId;
+use capsid_runtime::{
+    DiskSource, LaunchSpec,
+    host::{self, Sandbox},
+};
+use capsid_task::{AttemptTask, Invocation};
+
+use crate::unpacking::unpack_image;
+
+// Makes sure the instance has its root, unpacking the image the first time.
+// The unpacking runs as a task of its own, inside a user namespace.
+pub(crate) fn prepare(
+    state: &StateRoot,
+    config: &SupervisorConfig,
+    launch: &LaunchSpec<'_>,
+) -> Result<()> {
+    let directory = state.instance(config.instance);
+    let root = directory.host_root();
+    if !root.try_exists()? {
+        if config.require_existing_disk || launch.disk != DiskSource::Empty {
+            return Err(Error::not_found(
+                "retained instance root is missing; refusing to create an empty replacement",
+            ));
+        }
+
+        files::private_directory(&directory)?;
+        unpack_image(
+            state,
+            AttemptTask::HostUnpack,
+            config.attempt,
+            &directory.host_root_staging(),
+            &root,
+        )?;
+    }
+
+    Ok(host::prepare(state, launch)?)
+}
+
+// The process that creates the attempt's namespaces; its first process is
+// the guest agent.
+pub(crate) fn command(state: &StateRoot, attempt: AttemptId) -> Command {
+    let mut command = Invocation::of_attempt(state, AttemptTask::HostLaunch, attempt).reexec();
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+pub fn run_unpack(state: &StateRoot, attempt: AttemptId) -> Result<()> {
+    let config = SupervisorConfig::load(state, attempt)?;
+    let staging = state.instance(config.instance).host_root_staging();
+    Ok(host::unpack(
+        state,
+        &config.spec.image,
+        &staging,
+        Owners::Dropped,
+    )?)
+}
+
+pub fn run_launch(state: &StateRoot, attempt: AttemptId) -> Result<()> {
+    let mut init = Invocation::of_attempt(state, AttemptTask::HostInit, attempt).reexec();
+    init.stdin(Stdio::null());
+    let status = host::launch(init)?;
+    if !status.success() {
+        return Err(Error::internal(format!(
+            "the host runtime's first process ended: {status}"
+        )));
+    }
+    Ok(())
+}
+
+pub fn run_init(state: &StateRoot, attempt: AttemptId) -> Result<()> {
+    let config = SupervisorConfig::load(state, attempt)?;
+    let sandbox = Sandbox::of(
+        state,
+        config.instance,
+        config.spec.name.as_str(),
+        config.runtime.host()?,
+    );
+    match host::init(&sandbox)? {}
+}

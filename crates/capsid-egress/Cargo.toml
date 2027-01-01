@@ -1,0 +1,42 @@
+[package]
+name = "capsid-egress"
+description = "Controls what Capsid guests reach on the network: access policies, leases, the egress gateway, and its DNS server and resolver."
+version = "0.1.0-alpha.7"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/capsid-egress"
+license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "egress", "proxy", "dns", "firewall"]
+categories = ["network-programming"]
+include.workspace = true
+
+[dependencies]
+base64.workspace = true
+capsid-client.workspace = true
+capsid-core.workspace = true
+capsid-host.workspace = true
+capsid-identity.workspace = true
+capsid-model.workspace = true
+capsid-protocol.workspace = true
+hickory-resolver.workspace = true
+hyper = { workspace = true, features = ["client", "server", "http1", "http2"] }
+hyper-util = { workspace = true, features = ["service", "tokio"] }
+ipnet.workspace = true
+nix = { workspace = true, features = ["net", "socket"] }
+percent-encoding.workspace = true
+rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
+tokio-util = { workspace = true, features = ["rt"] }
+zeroize.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+
+[lints]
+workspace = true

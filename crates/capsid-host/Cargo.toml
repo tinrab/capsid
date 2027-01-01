@@ -1,0 +1,52 @@
+[package]
+name = "capsid-host"
+description = "Linux host primitives that the Capsid crates share: durable files, the state layout, processes, systemd units, and stream relays."
+version = "0.1.0-alpha.7"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/capsid-host"
+license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "linux", "systemd", "files"]
+categories = ["os::linux-apis"]
+include.workspace = true
+
+[features]
+testing = []
+
+[dependencies]
+aws-lc-rs.workspace = true
+capsid-core.workspace = true
+capsid-model.workspace = true
+capsid-protocol.workspace = true
+futures-util.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "http1", "server"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+rustix = { workspace = true, features = ["fs", "net", "process", "thread", "time"] }
+serde.workspace = true
+serde_json.workspace = true
+socket2 = { workspace = true, features = ["all"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = [
+    "io-util",
+    "macros",
+    "net",
+    "rt",
+    "signal",
+    "sync",
+    "time",
+] }
+tokio-util = { workspace = true, features = ["rt"] }
+uuid = { workspace = true, features = ["v4"] }
+zeroize.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+capsid-model = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+
+[lints]
+workspace = true

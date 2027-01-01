@@ -169,8 +169,8 @@ def main():
         source = root / "client-only-image"
         shutil.copytree(args.layout, source)
         remote("image", "import", source, "--name", "app")
-        assert node.json("image", "ls")
-        assert decoy.json("image", "ls") == []
+        assert node.json("image", "ls")["images"]
+        assert decoy.json("image", "ls")["images"] == []
         report.check("a local OCI layout reaches the server without local VMM tools")
 
         request = str(uuid.uuid4())

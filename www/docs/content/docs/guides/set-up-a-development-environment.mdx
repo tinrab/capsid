@@ -1,21 +1,27 @@
 ---
-title: Set up a development environment
-description: Describe what a repository needs in capsid.toml, run its commands in a VM on a host, and add packages and a build step.
+title: Set up a remote development environment for a repository
+description: Run a repository's commands and tests in a VM on a remote host, with the image, packages, and dependencies that its capsid.toml names.
 ---
 
-In this guide, you give a repository a file that says what its code needs, and then run its commands in Capsid instead of on your machine.
-You also add packages, and a build step that runs once instead of in every run.
+In this guide, you put a file named `capsid.toml` into a repository that says what its code needs: a base image, packages, and dependencies.
+`capsid dev run -- npm test` then runs the tests on a remote host and not on your machine.
+Everyone with the repository gets the same environment, and has to install only the `capsid` command.
+
+Each command gets a clean sandbox, which is a small VM that Capsid runs on a Linux host of yours.
+It has the files of your working tree, and ends with the command.
 
 ## Before you start
 
-- The `capsid` command on the machine that has the repository, [connected to a host](/docs/guides/use-capsid-from-another-machine).
-  The host itself works too.
-- `git`, and a repository.
-  The steps use a small Node.js project that you make first, but they work for any language.
-- A host with KVM, or with [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) and a daemon that runs as root.
-- 2 vCPUs, 5 GiB of memory, and 20 GiB of disk free on that host.
+- A [host with Capsid](/docs/installation) that has KVM, or [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) and a daemon that runs as root.
+- The `capsid` command on the machine where you edit the code: the host itself, or [your own machine](/docs/guides/use-capsid-from-another-machine).
+- 2 vCPUs, 5 GiB of memory, and 20 GiB of disk free on the host.
+- `git` on your machine.
+
+The steps use a small Node.js project that you make first, but they work for any language and for a repository that you have.
 
 ## Make a small project
+
+It has one function with a test, and a dependency that the steps below install:
 
 ```sh
 mkdir bookshop
@@ -70,8 +76,9 @@ memory_mib = 2048
 writable_mib = 4096
 ```
 
-`image` is what every command starts from.
-Capsid stores the environment's files under its `name`.
+`image` names a container image, here Node.js from Docker Hub, whose files every command starts with.
+The other three numbers are the CPUs, the memory, and the disk of each sandbox.
+Capsid stores the files of your tree under the environment's `name`.
 
 Lock the file, and run a command:
 
@@ -91,7 +98,7 @@ To leave out more, list patterns in [`[sync] exclude`](/docs/reference/dev-file#
 
 ## Find your runs and snapshots
 
-The first `capsid dev` command makes your **instance**: a project of your own below the current one.
+The first `capsid dev` command makes your **instance**: a [project](/docs/concepts/projects), which is a space with its own sandboxes and images, for you alone below the current one.
 It's named `dev-` and your name, such as `dev-ana`, or `dev-root` in a root shell on the host.
 Your snapshots and your runs go there, so you don't change anything for others in the project above.
 
@@ -99,7 +106,8 @@ In a team's project, you need a role that may create projects, such as [`develop
 
 ## Add packages
 
-Tools that the image lacks can come from nixpkgs, by their attribute names.
+Tools that the image lacks can come from nixpkgs, the package collection of Nix, which has more than 100,000 of them.
+[Search it](https://search.nixos.org/packages) for a program to find its attribute name.
 Add this line to `[environment]`:
 
 ```toml
@@ -124,14 +132,24 @@ You don't need Nix on your machine or on the host.
 
 The project's dependency, `pg`, isn't installed yet.
 Install it in a **step**, which runs once and not in every run.
-Add the step to the end of `capsid.toml`:
+The whole `capsid.toml` is now:
 
-```toml
+```toml title="capsid.toml"
+[environment]
+name = "bookshop"
+image = "docker.io/library/node:24-bookworm"
+packages = ["jq"]
+vcpus = 2
+memory_mib = 2048
+writable_mib = 4096
+
 [[environment.steps]]
 run = "npm install && mv node_modules /node_modules"
 inputs = ["package.json"]
 writable_mib = 4096
 ```
+
+Run the project's build, and get back what it writes to `dist`:
 
 ```sh
 capsid dev run --out dist/ -- npm run build
@@ -149,16 +167,16 @@ What a run writes is lost when it ends, except for the directory that `--out` na
 
 ## Clean up
 
-[The next guide](/docs/guides/work-in-a-development-box) uses the `bookshop` directory and your instance again.
-If you stop here, remove the instance with everything in it, and delete the directory:
+Remove your instance with everything in it, and delete the directory:
 
 ```sh
 capsid dev down --purge --yes
+cd .. && rm -rf bookshop
 ```
 
 ## Next
 
-- [Work in a development box](/docs/guides/work-in-a-development-box): a sandbox that stays between commands, with a database
+- [Develop in a remote sandbox with a database](/docs/guides/work-in-a-development-box): a sandbox that stays between commands, with a database
 - [Render many Blender scenes on a cluster](/docs/guides/render-many-blender-scenes): one command for each of many files
-- [Test on a GPU you don't have](/docs/guides/test-on-a-gpu-you-dont-have)
+- [Run CUDA tests on a remote GPU](/docs/guides/run-cuda-tests-on-a-remote-gpu): the same with a GPU of the host
 - [`capsid.toml`](/docs/reference/dev-file): every field and limit

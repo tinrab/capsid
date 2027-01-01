@@ -1,0 +1,60 @@
+[package]
+name = "capsid-worker"
+description = "A Capsid worker, which admits instances against host capacity, launches them through VM supervisors, and reconciles them."
+version = "0.1.0-alpha.7"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/capsid-worker"
+license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "worker", "microvm", "scheduler"]
+categories = ["virtualization"]
+include.workspace = true
+
+[features]
+testing = ["capsid-runtime/testing"]
+
+[dependencies]
+capsid-artifact.workspace = true
+capsid-attempt.workspace = true
+capsid-bundle.workspace = true
+capsid-checkpoint.workspace = true
+capsid-core.workspace = true
+capsid-dataset.workspace = true
+capsid-disk.workspace = true
+capsid-egress.workspace = true
+capsid-egress-authority.workspace = true
+capsid-error.workspace = true
+capsid-fault.workspace = true
+capsid-file.workspace = true
+capsid-host.workspace = true
+capsid-membership.workspace = true
+capsid-model.workspace = true
+capsid-network.workspace = true
+capsid-p2p.workspace = true
+capsid-placement.workspace = true
+capsid-preparation.workspace = true
+capsid-protocol.workspace = true
+capsid-publication.workspace = true
+capsid-runtime.workspace = true
+capsid-task.workspace = true
+capsid-volume.workspace = true
+capsid-worker-journal.workspace = true
+rustix = { workspace = true, features = ["process"] }
+serde.workspace = true
+tokio = { workspace = true, features = ["sync", "time"] }
+tokio-util = { workspace = true, features = ["io", "io-util"] }
+
+[dev-dependencies]
+capsid-authority.workspace = true
+capsid-database.workspace = true
+capsid-host = { workspace = true, features = ["testing"] }
+capsid-runtime = { workspace = true, features = ["testing"] }
+capsid-store = { workspace = true, features = ["testing"] }
+rusqlite.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

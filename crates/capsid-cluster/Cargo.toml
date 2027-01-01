@@ -1,0 +1,106 @@
+[package]
+name = "capsid-cluster"
+description = "The Capsid controller's server for cluster members, and the agent every enrolled worker runs."
+version = "0.1.0-alpha.7"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/capsid-cluster"
+license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "cluster", "controller", "worker"]
+categories = ["network-programming"]
+include.workspace = true
+
+[features]
+fault-injection = ["capsid-fault/fault-injection"]
+
+[dependencies]
+capsid-announce.workspace = true
+capsid-artifact.workspace = true
+capsid-attachment.workspace = true
+capsid-attempt.workspace = true
+capsid-authority.workspace = true
+capsid-bundle.workspace = true
+capsid-checkpoint.workspace = true
+capsid-client.workspace = true
+capsid-cluster-protocol.workspace = true
+capsid-cluster-registry.workspace = true
+capsid-controller.workspace = true
+capsid-core.workspace = true
+capsid-database.workspace = true
+capsid-dataset.workspace = true
+capsid-durable-storage.workspace = true
+capsid-edge.workspace = true
+capsid-egress.workspace = true
+capsid-egress-authority.workspace = true
+capsid-error.workspace = true
+capsid-fault.workspace = true
+capsid-guest-gateway.workspace = true
+capsid-host.workspace = true
+capsid-identity = { workspace = true, features = ["sql"] }
+capsid-ledger-storage.workspace = true
+capsid-membership.workspace = true
+capsid-model.workspace = true
+capsid-network.workspace = true
+capsid-offsite.workspace = true
+capsid-p2p.workspace = true
+capsid-placement.workspace = true
+capsid-protocol.workspace = true
+capsid-proxy.workspace = true
+capsid-quorum.workspace = true
+capsid-raft.workspace = true
+capsid-recovery.workspace = true
+capsid-relocation.workspace = true
+capsid-runtime.workspace = true
+capsid-segment-log.workspace = true
+capsid-store.workspace = true
+capsid-supervisor.workspace = true
+capsid-task.workspace = true
+capsid-transfer.workspace = true
+capsid-volume.workspace = true
+capsid-worker.workspace = true
+capsid-worker-journal.workspace = true
+capsid-workload.workspace = true
+capsid-workspace-host.workspace = true
+futures-util.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "server", "http1", "http2"] }
+hyper-util = { workspace = true, features = ["service", "tokio"] }
+ipnet.workspace = true
+kvm-ioctls.workspace = true
+reqwest = { workspace = true, features = ["rustls"] }
+rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "io-util",
+    "sync",
+    "time",
+] }
+tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
+tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
+uuid = { workspace = true, features = ["v4", "serde"] }
+zeroize.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+capsid-attachment = { workspace = true, features = ["testing"] }
+capsid-cluster-registry = { workspace = true, features = ["testing"] }
+capsid-host = { workspace = true, features = ["testing"] }
+capsid-identity = { workspace = true, features = ["testing"] }
+capsid-ledger-storage = { workspace = true, features = ["testing"] }
+capsid-membership = { workspace = true, features = ["testing"] }
+capsid-publication.workspace = true
+capsid-runtime = { workspace = true, features = ["testing"] }
+capsid-store = { workspace = true, features = ["testing"] }
+capsid-worker = { workspace = true, features = ["testing"] }
+rusqlite.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

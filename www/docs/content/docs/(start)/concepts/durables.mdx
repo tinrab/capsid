@@ -80,6 +80,7 @@ For objects it takes over 40 seconds if the script host has only one replica, be
 
 With two workers, both must have a write, so keys can't change while one of them is lost.
 On a single host, there is one copy.
+If every worker that had a key's database is lost, the key comes back from the newest [backup of the cluster](/docs/guides/back-up-a-cluster), if you make them.
 
 A key with a volume stays on the worker that has the volume.
 If that worker is lost, you can only restore the key from a backup.
@@ -98,7 +99,7 @@ A call to another server can happen twice after a crash, and no transaction cove
 
 ## Next
 
-- [Build a chat room with durable scripts](/docs/guides/build-a-chat-room-with-durable-scripts)
+- [Build a chat room with WebSockets and SQLite](/docs/guides/build-a-chat-room)
 - [Give each user or chat room its own sandbox](/docs/guides/give-each-user-a-sandbox), with a sandbox for each key
 - [Every field of a class](/docs/reference/durable-class), and [the API of an object](/docs/reference/durable-object)
 - [Durable storage](/docs/architecture/durable-storage)

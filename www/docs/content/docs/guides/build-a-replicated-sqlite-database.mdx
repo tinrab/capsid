@@ -1,0 +1,406 @@
+---
+title: Build a replicated SQLite database in Python
+description: Replicate one SQLite database to three VMs with a small Python program, with automatic failover, reads from every replica, and writes that are safe to repeat.
+---
+
+SQLite keeps a database in one file on one machine, and when that machine is gone, so is the database.
+In this guide, you build a small SQL server in Python that keeps three copies of a SQLite database, each in its own VM.
+One copy takes the writes, and all three answer queries.
+When the one that writes crashes, another takes its place within seconds, with every write that was confirmed.
+
+The program has 160 lines.
+It can be that short because Capsid does the hard parts: it keeps the order of all writes on several hosts, and it decides which copy may write.
+
+A database like this fits an application that reads more than it writes and has up to some GB of data.
+If you need PostgreSQL's features, or hundreds of writes each second, [run PostgreSQL](/docs/guides/run-postgresql) or [spread the data over shards](/docs/guides/build-a-sharded-key-value-store).
+
+## Before you start
+
+- A Linux host with [Capsid](/docs/installation).
+  All steps work on one host, but the database survives the loss of a host only on a cluster with [three of them](/docs/guides/add-workers).
+- 4 vCPUs and 2 GiB of free memory for the database, and 4 GiB of memory and 40 GiB of disk while the image is built.
+
+Run the commands on the host in a root shell, which `sudo -i` opens, and in a new directory:
+
+```sh
+mkdir sql && cd sql
+```
+
+If the host has no KVM, as is the case for many rented VMs, add the line `runtime = "gvisor"` below `kind` in the manifest.
+The database then runs in [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) instead of VMs.
+
+## How the replication works
+
+A SQLite file is a list of pages of 4 KiB, and a transaction changes some of them.
+The server sends these pages to the other copies, not the SQL.
+So all copies stay the same byte for byte, also after a statement such as `INSERT … VALUES (random())`.
+
+What one copy sends doesn't go to the others directly, but to a **ledger**.
+That's a list of entries that Capsid stores, each on the disks of up to three hosts.
+An entry is confirmed once a majority of these disks has it, and then it can't get lost or change its place.
+
+```mermaid
+flowchart LR
+  client[Client] -->|INSERT| holder[Replica 0, the holder]
+  holder -->|changed pages| ledger[(Ledger)]
+  ledger -->|changed pages| one[Replica 1]
+  ledger -->|changed pages| two[Replica 2]
+```
+
+Each running copy of the server is a **replica**.
+One of them has the **claim** of the ledger, and is called its holder.
+Only the holder can append entries, so there are never two that write, even if an old holder doesn't know yet that it was replaced.
+Capsid chooses the holder, and chooses another one when it stops, crashes, or loses its host.
+
+A write then goes like this:
+
+1. The holder runs the statements as a transaction in its file.
+2. It appends the changed pages to the ledger as one entry, and waits until Capsid has confirmed it.
+3. It commits the transaction and answers with the number of the entry, its **index**.
+   If the append fails, it rolls the transaction back.
+4. The other replicas read the entry, and write the same pages into their files.
+
+Another replica that gets a write sends it to the holder.
+
+## Write the server
+
+Save this as `sql.py`:
+
+<include cwd lang="python" meta='title="sql.py"'>
+  ../../examples/databases/sql.py
+</include>
+
+Most of the work is in two classes of `capsidpy`, the Python package for programs that run on Capsid:
+
+```python
+replica = capsidpy.Replica(
+    capsidpy.Ledger(LEDGER),
+    lambda shard, parent: capsidpy.SQLiteState(os.path.join(DATA, "app.sqlite")),
+    data=capsidpy.identity()["address"],
+    snapshot_every=SNAPSHOT_EVERY,
+)
+```
+
+`SQLiteState` is the file: it finds the pages that a transaction changed, and writes those of other replicas.
+`Replica` asks Capsid whether this replica is the holder or a follower, and reads the ledger into the file.
+Every 1,000 entries, it also stores the whole file as a **snapshot**, so that older entries can be removed.
+A replica that starts on an empty disk loads the newest snapshot, and then the entries after it.
+So the database needs no volume.
+
+The address in `data` is stored with the claim, and tells the other replicas where the holder is.
+
+`execute` is a transaction, and the append happens when the `with` block ends:
+
+```python
+with shard.state.transaction(shard) as write:
+    for sql, parameters in statements:
+        write.execute(sql, parameters)
+return write.index
+```
+
+The rest of `execute` is about writes that are sent twice, which [a later section](#repeat-a-write-safely) shows.
+
+`query` can wait for an entry, so that a client sees its own write at every replica:
+
+```python
+shard.wait_for(index)
+rows = shard.state.query(sql, parameters)
+```
+
+The failures in `do_POST` have two meanings, and a client has to tell them apart.
+A 503 says that nothing was written, for example because there's no holder at the moment.
+A 504 says that nobody knows, because the answer got lost on the way.
+
+## Build the image
+
+The image is Python with `capsidpy` and the program:
+
+```dockerfile title="Dockerfile"
+FROM docker.io/library/python:3.13-alpine
+RUN pip install --no-cache-dir capsidpy
+COPY sql.py /app/
+```
+
+```sh
+capsid build . -t sql
+```
+
+`capsid build` runs the Dockerfile in a VM of its own on the host, so you need no Docker.
+
+## Deploy three replicas
+
+A **manifest** describes a service for Capsid:
+
+```toml title="sql.toml"
+name = "sql"
+kind = "service"
+image = "sql"
+replicas = 3
+restart = "on_failure"
+egress = "none"
+argv = ["python", "/app/sql.py"]
+ledgers = [{ name = "sql", access = "append", assign = true, followers = 2 }]
+
+[resources]
+vcpus = 1
+memory_mib = 256
+writable_mib = 1024
+
+[readiness]
+kind = "http"
+port = 8080
+path = "/health"
+
+[private_network]
+network = "sql"
+provide = ["sql:8080"]
+allow = ["sql:8080"]
+```
+
+- `ledgers` lets the replicas append to the ledger `sql`.
+  With `assign = true`, Capsid says which of them holds the claim.
+- `followers = 2` gives both of the others a copy.
+  The default is one, which is enough for a failover, and then the third replica couldn't answer queries.
+- `writable_mib` is the disk of each VM, which has to hold the database.
+- `readiness` asks `/health`, which answers as soon as the server listens.
+  It doesn't wait for the database, because Capsid gives a replica its part of the ledger only once it's ready.
+- The **private network** is how the replicas reach each other, and how your application reaches them.
+  Nothing else can, and `egress = "none"` keeps the replicas off the internet.
+
+Create the ledger and the network, and start the service:
+
+```sh
+capsid ledger create sql
+capsid network create sql --service sql:8080
+capsid deploy sql.toml
+```
+
+## Write and query
+
+Only sandboxes on the network reach the database, so start one with `curl`, in the place of your application:
+
+```sh
+capsid run -d --name client --network sql --allow-service sql:8080 \
+  docker.io/curlimages/curl:8.17.0 -- sleep infinity
+```
+
+This function runs `curl` in it, and the guide uses it for all requests:
+
+```sh
+ask() { capsid exec client -- curl -s -w '\n' "$@"; }
+```
+
+`capsid exec` prints a line with the ID of each request first, which is left out below.
+
+`sql:8080` is any of the replicas, and `0.sql`, `1.sql`, and `2.sql` are single ones.
+Ask each for its role:
+
+```sh
+for n in 0 1 2; do ask http://$n.sql:8080/role; done
+```
+
+```txt
+"follower"
+"follower"
+"holder"
+```
+
+Create a table with a row through replica 1:
+
+```sh
+ask http://1.sql:8080/exec -d '{"statements": [
+  ["CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT)", []],
+  ["INSERT INTO notes (text) VALUES (?)", ["buy milk"]]
+]}'
+```
+
+```txt
+{"index": 2}
+```
+
+Both statements are one transaction, and so one entry.
+It's the second in the ledger, because the first is the holder's claim.
+
+Query it at replica 2, and give it the index from the answer:
+
+```sh
+ask http://2.sql:8080/query -d '{"sql": "SELECT * FROM notes", "index": 2}'
+```
+
+```txt
+{"rows": [[1, "buy milk"]], "index": 2}
+```
+
+The replica waits until it has entry 2, so the row is there for sure.
+Without `index`, a replica answers with what it has, which can be some milliseconds old.
+Your application should keep the highest index that it got and send it with every query.
+
+## Repeat a write safely
+
+A connection can break after a write was stored and before the answer arrives.
+If your application then sends the write again, it could store it twice.
+
+So give each write an ID that your application makes up, and use the same one when you repeat it:
+
+```sh
+ask http://1.sql:8080/exec -d '{"request": "note-17", "statements": [
+  ["INSERT INTO notes (text) VALUES (?)", ["call Ana"]]
+]}'
+```
+
+Run the command twice.
+Both times, the answer is `{"index": 3}`, and the table has the note once.
+The server stores the ID in the table `_requests`, in the same transaction as the note, and looks there before it runs a write.
+It keeps those of the last 10,000 entries.
+
+## Kill the replica that writes
+
+Use the number of the replica that said `"holder"`, here 2:
+
+```sh
+capsid fault kill workload/sql/2
+```
+
+This ends the VM at once, as a crash would.
+Write again:
+
+```sh
+ask http://sql:8080/exec -d '{"request": "note-18", "statements": [
+  ["INSERT INTO notes (text) VALUES (?)", ["water the plants"]]
+]}'
+```
+
+For the first second or two, the answer is a 503 or a 504, such as `{"failure": "timed_out", "reason": "[Errno 104] Connection reset by peer"}`.
+Repeat the command until you get an index.
+Since it has an ID, it makes no difference whether the first attempt was stored.
+
+Then ask for the roles again:
+
+```sh
+for n in 0 1 2; do ask http://$n.sql:8080/role; done
+```
+
+```txt
+"holder"
+"follower"
+"follower"
+```
+
+Replica 0 was a follower and had every page already, so it only had to take the claim.
+Capsid started replica 2 again, with an empty disk, and it rebuilt its copy from the ledger.
+All rows are still there, at each of the three:
+
+```sh
+ask http://2.sql:8080/query -d '{"sql": "SELECT text FROM notes", "index": 4}'
+```
+
+When a whole host fails, this takes about 10 seconds, because Capsid first waits for a sign of life.
+
+## Update the server without losing writes
+
+Change `sql.py`, build the image again, and deploy:
+
+```sh
+capsid build . -t sql
+capsid deploy sql.toml
+```
+
+Capsid replaces one replica at a time.
+Before it stops the holder, another replica gets the claim: the new one first applies every entry, then the old one finishes its write and gives the claim up.
+The same happens when you run `capsid scale sql --replicas 2`, or [drain a host](/docs/guides/drain-or-replace-a-host).
+Requests during these moments can get a 503, so an application that repeats them, as above, notices nothing.
+
+## Use it from your application
+
+Your application joins the network as the client did, with these lines in its manifest:
+
+```toml
+[private_network]
+network = "sql"
+allow = ["sql:8080"]
+```
+
+It then sends its requests to `http://sql:8080`.
+Anyone on the network can run any SQL, since the server has no login.
+Let in only the services that need it, or add a check of a [secret](/docs/guides/pass-secrets) to `do_POST`.
+
+## Test it on your machine
+
+`capsid sim` starts a cluster in one process, without VMs or root, and the server as three processes in it.
+On a Linux machine with the [`capsid` command](/docs/installation#install-only-the-command) and Python 3.12 or later:
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install capsidpy
+mkdir -p data
+capsid sim --name sql --replicas 3 --ledger sql --port 8080 --volume "$PWD/data" \
+  -- env SQL_DATA="$PWD/data" .venv/bin/python sql.py
+```
+
+Each replica finds a directory of its own at `data`, so the three don't share a file.
+The simulator prints an address for each one, such as `127.0.0.1:43611`, which you can use with `curl`.
+
+For automatic tests, start the simulator from Python.
+There's no server in this one: the test has two replicas in its own process, and checks that a write reaches the follower.
+
+```python title="test_sql.py"
+import time
+
+import capsidpy
+from capsidpy.testing import Simulator
+
+
+def replica(sim, number):
+    ledger = capsidpy.Ledger("sql", client=sim.guest(number))
+    return capsidpy.Replica(
+        ledger, lambda shard, parent: capsidpy.SQLiteState(f"test-{number}.sqlite")
+    )
+
+
+with Simulator(ledgers=["sql"], replicas=2) as sim:
+    with replica(sim, 0) as first, replica(sim, 1) as second:
+        shards = []
+        while not (len(shards) == 2 and any(shard.holding for shard in shards)):
+            time.sleep(0.1)
+            shards = [*first.shards.values(), *second.shards.values()]
+        holder, follower = sorted(shards, key=lambda shard: not shard.holding)
+        with holder.state.transaction(holder) as write:
+            write.execute("CREATE TABLE notes (text TEXT)")
+            write.execute("INSERT INTO notes VALUES (?)", ("buy milk",))
+        follower.wait_for(write.index)
+        assert follower.state.query("SELECT * FROM notes") == [("buy milk",)]
+```
+
+```sh
+rm -f test-*.sqlite* && .venv/bin/python test_sql.py
+```
+
+To test what happens when replicas are cut off or killed at the worst moment, see [Find consistency bugs in a distributed database](/docs/guides/find-consistency-bugs-in-a-database).
+
+## Limits
+
+- The pages that one transaction changes have to fit into one entry, which takes 1 MiB after compression.
+  Split a large import into several transactions.
+- Every write waits for a majority of the hosts' disks, and the ledger takes 200 entries each second.
+  Put several statements into one request where you can.
+- All replicas have the whole database, so more replicas answer more queries, but don't take more writes.
+- A query without an `index` can return old data, also from a replica that lost its connection to Capsid.
+
+## Clean up
+
+```sh
+capsid rm --force client
+capsid workload rm sql
+capsid ledger rm sql --yes
+capsid network rm sql
+capsid image rm sql --yes
+```
+
+This deletes the database.
+
+## Next
+
+- [Test a database migration on a copy of live data](/docs/guides/test-a-migration-on-a-copy): copy this database, and try `ALTER TABLE` on the copy
+- [Build a sharded key-value store in TypeScript](/docs/guides/build-a-sharded-key-value-store): spread the writes over several replicas
+- [Choose how to replicate and shard your database](/docs/guides/choose-how-to-replicate-a-database): what other designs give up and gain
+- [Ledgers in Python](/docs/reference/python-in-a-sandbox#ledgers): every method of `Replica` and `SQLiteState`

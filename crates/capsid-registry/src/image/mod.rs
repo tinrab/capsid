@@ -1,0 +1,324 @@
+use std::{
+    fs::File,
+    io::{self, SeekFrom},
+    path::Path,
+    slice,
+};
+
+use capsid_core::{
+    len_u64,
+    units::{MIB, bytes_usize},
+};
+use capsid_image::{
+    Limit, MAX_DOCUMENT_BYTES, MAX_INDEX_DEPTH, MAX_INDEX_DESCRIPTORS, MAX_SOURCE_BYTES,
+    descriptor, descriptor_matches,
+    selection::{self, Document, Documents},
+};
+use capsid_oci_spec::image::{Descriptor, ImageIndex, ImageManifest, MediaType};
+use capsid_protocol::ContentDigest;
+use reqwest::{
+    StatusCode,
+    header::{CONTENT_RANGE, CONTENT_TYPE},
+};
+use tokio::{
+    fs::{self, File as AsyncFile, OpenOptions},
+    io::{AsyncSeekExt, AsyncWriteExt},
+    task,
+};
+
+use crate::{
+    Error, RegistrySession, Result,
+    transport::{Endpoint, MAX_RETRIES, RETRY_DELAY, check_length},
+};
+
+const MAX_METADATA_BYTES: usize = bytes_usize(8 * MIB);
+
+const MAX_METADATA_OBJECTS: usize = 256;
+
+const DIGEST_HEADER: &str = "docker-content-digest";
+
+// A document that a registry sent, compared with its descriptor.
+#[derive(Debug, Clone)]
+pub struct Metadata {
+    pub descriptor: Descriptor,
+
+    pub bytes: Vec<u8>,
+}
+
+// The image that a reference leads to on this platform, without its layers.
+#[derive(Debug, Clone)]
+pub struct ResolvedImage {
+    // What the reference names: an index, or the manifest itself.
+    pub root: ContentDigest,
+
+    pub manifest: Metadata,
+
+    pub configuration: Metadata,
+
+    pub layers: Vec<Descriptor>,
+}
+
+struct Collected<'a>(&'a [Metadata]);
+
+impl Collected<'_> {
+    fn find(&self, descriptor: &Descriptor) -> Result<&Metadata> {
+        self.0
+            .iter()
+            .find(|entry| entry.descriptor.digest == descriptor.digest)
+            .ok_or_else(|| Error::invalid("the image is missing metadata"))
+    }
+}
+
+impl Documents for Collected<'_> {
+    type Error = Error;
+
+    fn read(&self, descriptor: &Descriptor) -> Result<Vec<u8>> {
+        let bytes = &self.find(descriptor)?.bytes;
+        verify(descriptor, bytes)?;
+        Ok(bytes.clone())
+    }
+}
+
+impl RegistrySession {
+    pub async fn resolve(&mut self) -> Result<ResolvedImage> {
+        self.begin(0);
+        let root = self.fetch_root().await?;
+        let descriptor = root.descriptor.clone();
+        let mut metadata = vec![root];
+        self.collect(&descriptor, &mut metadata).await?;
+        let collected = Collected(&metadata);
+        let selected = selection::select(&collected, slice::from_ref(&descriptor))?;
+        let manifest: ImageManifest = selection::decode(&collected, &selected)?;
+        Ok(ResolvedImage {
+            root: selection::check_descriptor(&descriptor, MAX_DOCUMENT_BYTES)?,
+            manifest: collected.find(&selected)?.clone(),
+            configuration: collected.find(&manifest.config)?.clone(),
+            layers: manifest.layers,
+        })
+    }
+
+    pub(crate) async fn fetch_root(&mut self) -> Result<Metadata> {
+        let selector = self.reference.selector().to_owned();
+        let response = self.get(Endpoint::Manifests, &selector, 0).await?;
+        let header = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned)
+        };
+        let header_type = header(CONTENT_TYPE.as_str())
+            .map(|value| value.split(';').next().unwrap_or("").trim().to_owned());
+        let header_digest = header(DIGEST_HEADER).filter(|value| !value.is_empty());
+        let bytes = self.bytes(response, MAX_DOCUMENT_BYTES).await?;
+        let digest = ContentDigest::of(&bytes);
+        let text = digest.to_string();
+        if self
+            .reference
+            .digest()
+            .is_some_and(|expected| expected != text)
+            || header_digest.is_some_and(|expected| expected != text)
+        {
+            return Err(Error::integrity());
+        }
+
+        let document: serde_json::Value = serde_json::from_slice(&bytes)?;
+        let media = document
+            .get("mediaType")
+            .and_then(|value| value.as_str())
+            .or(header_type.as_deref())
+            .ok_or_else(|| Error::invalid("manifest has no media type"))?
+            .parse::<MediaType>()?;
+        if Document::of(&media).is_none() {
+            return Err(Error::invalid("unsupported registry manifest media type"));
+        }
+
+        Ok(Metadata {
+            descriptor: descriptor(media, &digest, len_u64(bytes.len()))?,
+            bytes,
+        })
+    }
+
+    async fn collect(&mut self, root: &Descriptor, metadata: &mut Vec<Metadata>) -> Result<()> {
+        let mut pending = vec![(root.clone(), 0)];
+        let mut remaining = MAX_INDEX_DESCRIPTORS;
+        while let Some((descriptor, depth)) = pending.pop() {
+            if remaining == 0 || depth > MAX_INDEX_DEPTH {
+                return Err(Error::Limit(Limit::IndexDepth));
+            }
+
+            remaining -= 1;
+            if !descriptor_matches(&descriptor) {
+                continue;
+            }
+
+            self.fetch_missing(Endpoint::Manifests, &descriptor, metadata)
+                .await?;
+            match Document::of(&descriptor.media_type) {
+                Some(Document::Index) => {
+                    let index: ImageIndex = selection::decode(&Collected(metadata), &descriptor)?;
+                    selection::check_index(&index, &descriptor, remaining)?;
+                    pending.extend(
+                        index
+                            .manifests
+                            .into_iter()
+                            .rev()
+                            .map(|child| (child, depth + 1)),
+                    );
+                }
+                Some(Document::Manifest) => {
+                    let manifest: ImageManifest =
+                        selection::decode(&Collected(metadata), &descriptor)?;
+                    selection::check_manifest(&manifest, &descriptor)?;
+                    self.fetch_missing(Endpoint::Blobs, &manifest.config, metadata)
+                        .await?;
+                }
+                None => return Err(Error::invalid("unsupported nested manifest media type")),
+            }
+
+            check_metadata_budget(metadata)?;
+        }
+        Ok(())
+    }
+
+    async fn fetch_missing(
+        &mut self,
+        endpoint: Endpoint,
+        descriptor: &Descriptor,
+        metadata: &mut Vec<Metadata>,
+    ) -> Result<()> {
+        if metadata
+            .iter()
+            .all(|entry| entry.descriptor.digest != descriptor.digest)
+        {
+            metadata.push(self.metadata(endpoint, descriptor).await?);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn metadata(
+        &mut self,
+        endpoint: Endpoint,
+        descriptor: &Descriptor,
+    ) -> Result<Metadata> {
+        selection::check_descriptor(descriptor, MAX_DOCUMENT_BYTES)?;
+        let response = self.get(endpoint, descriptor.digest.as_ref(), 0).await?;
+        let bytes = self.bytes(response, descriptor.size.get()).await?;
+        verify(descriptor, &bytes)?;
+        Ok(Metadata {
+            descriptor: descriptor.clone(),
+            bytes,
+        })
+    }
+
+    // Downloads a blob to `path`, after the part of it that an earlier download
+    // left there. An interrupted download keeps what it has.
+    pub async fn download(&mut self, descriptor: &Descriptor, path: &Path) -> Result<()> {
+        let expected = selection::check_descriptor(descriptor, MAX_SOURCE_BYTES)?;
+        let size = descriptor.size.get();
+        self.begin(size);
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .await?;
+        let mut held = file.metadata().await?.len();
+        if held > size {
+            file.set_len(0).await?;
+            held = 0;
+        }
+
+        let mut failures = 0;
+        while held < size {
+            let received = self.receive(descriptor, &mut file, held).await;
+            file.flush().await?;
+            let now = file.metadata().await?.len();
+            match received {
+                Ok(()) => {}
+                Err(error) if error.interrupted() && (now > held || failures < MAX_RETRIES) => {
+                    failures = if now > held { 0 } else { failures + 1 };
+                    self.pause(RETRY_DELAY * (failures + 1)).await?;
+                }
+                Err(error) => return Err(error),
+            }
+
+            held = now;
+        }
+
+        file.sync_all().await?;
+        drop(file);
+        let downloaded = path.to_owned();
+        let digest = task::spawn_blocking(move || ContentDigest::read(File::open(downloaded)?))
+            .await
+            .map_err(io::Error::from)??;
+        if digest != expected {
+            fs::remove_file(path).await?;
+            return Err(Error::integrity());
+        }
+        Ok(())
+    }
+
+    async fn receive(
+        &mut self,
+        descriptor: &Descriptor,
+        file: &mut AsyncFile,
+        held: u64,
+    ) -> Result<()> {
+        let size = descriptor.size.get();
+        let response = self
+            .get(Endpoint::Blobs, descriptor.digest.as_ref(), held)
+            .await?;
+        let resumed = response.status() == StatusCode::PARTIAL_CONTENT
+            && response
+                .headers()
+                .get(CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|range| range.starts_with(&format!("bytes {held}-")));
+        let mut count = if resumed { held } else { 0 };
+        if !resumed {
+            if response.status() == StatusCode::PARTIAL_CONTENT {
+                return Err(Error::integrity());
+            }
+
+            file.set_len(0).await?;
+        }
+
+        check_length(&response, size - count)?;
+        file.seek(SeekFrom::Start(count)).await?;
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = self.next_chunk(&mut stream).await? {
+            count += len_u64(chunk.len());
+            if count > size {
+                file.set_len(0).await?;
+                return Err(Error::integrity());
+            }
+
+            file.write_all(&chunk).await?;
+        }
+
+        if count != size {
+            return Err(Error::integrity());
+        }
+        Ok(())
+    }
+}
+
+fn verify(descriptor: &Descriptor, bytes: &[u8]) -> Result<()> {
+    let digest = selection::check_descriptor(descriptor, MAX_DOCUMENT_BYTES)?;
+    if len_u64(bytes.len()) != descriptor.size.get() || ContentDigest::of(bytes) != digest {
+        return Err(Error::integrity());
+    }
+    Ok(())
+}
+
+fn check_metadata_budget(metadata: &[Metadata]) -> Result<()> {
+    let bytes: usize = metadata.iter().map(|entry| entry.bytes.len()).sum();
+    if bytes > MAX_METADATA_BYTES || metadata.len() > MAX_METADATA_OBJECTS {
+        return Err(Error::Limit(Limit::MetadataEntries));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

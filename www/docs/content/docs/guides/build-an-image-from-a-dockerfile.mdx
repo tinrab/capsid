@@ -1,14 +1,20 @@
 ---
-title: Build an image from a Dockerfile
-description: Build a Dockerfile with BuildKit in a sandbox of your project, without Docker on your machine, and run or push the result.
+title: Build a Dockerfile without Docker
+description: Build a Dockerfile with BuildKit in a sandbox of your project, with a cache, secrets, and private base images, and without Docker on your machine.
 ---
 
-`capsid build` runs a Dockerfile's steps with BuildKit in a sandbox of your project, under its quota and its egress policies.
-The result becomes an image of the project, and you don't need Docker on your machine.
+In this guide, you build an image from a Dockerfile on a machine that has no Docker, and run it.
+Then you build with secrets and from private base images, and push the result to a registry.
+
+`capsid build` uploads the folder with your Dockerfile to a host that runs [Capsid](/docs).
+There, BuildKit, the builder that Docker uses too, runs the steps in a **sandbox**: a VM of its own, which is removed after the build.
+So a step in a Dockerfile that you don't trust reaches neither your machine nor the host.
 
 ## Before you start
 
-You need a [host with Capsid](/docs/installation) that has 2 vCPUs, 4 GiB of memory, and 20 GiB of disk to spare while the build runs.
+You need a [host with Capsid](/docs/installation) that has 2 vCPUs, 4 GiB of memory, and 40 GiB of disk to spare: 20 GiB while a build runs, and 20 GiB for the cache.
+Run the commands there in a root shell, or [from your machine](/docs/guides/use-capsid-from-another-machine).
+
 To push the image, you also need an account at a registry.
 
 ## Build and run
@@ -26,10 +32,10 @@ COPY main.py /app/main.py
 CMD ["python3", "/app/main.py"]
 ```
 
-Build it, with access to the registry that its base image comes from:
+Build it and run it:
 
 ```sh
-capsid build greeting -t greeting --egress public
+capsid build greeting -t greeting
 capsid run --rm greeting
 ```
 
@@ -37,51 +43,225 @@ capsid run --rm greeting
 hello from a build
 ```
 
-BuildKit's output streams to your terminal while it builds.
-Then Capsid imports the image under the name you gave with `-t`, and `capsid run` starts it like any other image.
+`-t` names the image.
+BuildKit's output streams to your terminal, and the last line of the build is the image's version, `greeting@1`.
+The first build takes longer, because Capsid pulls the base image and prepares the sandbox's own image, which has BuildKit.
 
-`-f` names another Dockerfile in the folder, `--target` a stage, and `--build-arg NAME=VALUE` sets an `ARG`.
+`-f` names another Dockerfile, `--target` a stage, and `--build-arg NAME=VALUE` sets an `ARG`.
 The [command reference](/docs/reference/cli/images#capsid-build) lists every flag.
 
-Capsid prepares an image for the runtime that runs it, so the build picks one as `capsid run` does: Firecracker, or gVisor if no worker has KVM.
-For a sandbox that you start with `--runtime gvisor` elsewhere, build with that flag too.
+Change the text in `main.py`, and run the same commands again.
+The build uploads only the changed file, runs only the steps after the change, and makes `greeting@2`.
+What already runs keeps its version, and you can [go back to the first one](/docs/guides/roll-back-an-image).
 
-## Push the image to a registry
+Images, and everything else that you make here, belong to a [project](/docs/concepts/projects), a space with names of its own.
+You're in the project `default` until you name another with `--project`.
 
-Store the registry's password as a secret, log the project in, and add `--push`:
+If a build gives the same image as the current version, it adds no version.
 
-```sh
-printf '%s' "$PASSWORD" | capsid secret put registry-password
-capsid registry login registry.example.com --username ci --secret registry-password
-capsid build greeting -t greeting --egress public --push registry.example.com/team/greeting:v1
+## Run a compiled program without a build
+
+A program that is one file, such as one in Go or Rust, needs no image of its own.
+It can run on a public image, with the file mounted from a **bundle**, a folder that you upload to Capsid.
+
+This is such a program in Go, which you compile on any machine that has Go:
+
+```go title="hello.go"
+package main
+
+import "fmt"
+
+func main() {
+	fmt.Println("hello from a bundle")
+}
 ```
 
-## What the build can reach and use
+Compile it for Linux into a folder without anything else, and upload the folder:
 
-- The folder travels to the sandbox as a [code bundle](/docs/concepts/images#code-bundles), so it holds at most 64 MiB in 4,096 entries, `.git` included. A `.dockerignore` leaves files out of the build, but not out of the bundle.
-- The build has no network unless you pass `--egress` or `--egress-policy`. One that pulls a base image or installs packages needs `--egress public`, or a policy that reaches them. One that starts `FROM scratch` may need none.
-- The sandbox has 2 vCPUs, 4 GiB of memory, and a 20 GiB disk. `--cpus`, `--memory-mib`, and `--writable-mib` change them.
+```sh
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o bin/hello hello.go
+capsid bundle import bin
+```
 
-The sandbox is removed when the build ends, whether or not it succeeded.
-If the client disconnects first, the sandbox stops after an hour.
+`CGO_ENABLED=0` puts everything into the one file, because a public image may lack the shared libraries that the program would look for.
 
-## Limits
+The second command prints the bundle's ID, `sha256:` and 64 hexadecimal digits.
+`capsid run` mounts it with `--bundle`:
 
-- Nothing is cached between builds: each one pulls its base image and runs every step again.
-- Base images from a private registry don't work yet, because the build has no registry login.
+```sh
+capsid run --rm --bundle BUNDLE_ID:/app docker.io/library/alpine:3.22 -- /app/hello
+```
+
+```txt
+hello from a bundle
+```
+
+To deploy such a program as a service, name the bundle in the service's file, its [manifest](/docs/reference/manifest#bundles):
+
+```toml
+image = "docker.io/library/alpine:3.22"
+argv = ["/app/hello"]
+bundles = [{ bundle = "BUNDLE_ID", target = "/app" }]
+```
+
+A bundle has an ID of its own for each content, so a new version of the program is a new ID in the manifest.
+
+## Leave files out
+
+The build gets the whole folder, except for `.git` and what a `.dockerignore` lists:
+
+```txt title="greeting/.dockerignore"
+node_modules
+dist
+*.log
+```
+
+It works as in Docker, and so does a `Dockerfile.dockerignore` next to a `Dockerfile`.
+`--with-git` sends `.git` too, for a build that reads the repository's version.
+
+A build takes up to 20,000 files and directories.
+If the folder has more, the error names its largest directories, so you know what to leave out.
+A symlink that leads out of the folder isn't sent.
+
+## Use secrets in a step
+
+A step often needs a token, for example to install a private package.
+Written into the Dockerfile or copied in as a file, the token would stay in the image for everyone who has it.
+Capsid stores it as a [secret](/docs/concepts/secrets-and-identity#secrets) instead, encrypted, and only the step that asks for it can read it.
+
+In the folder of a Node.js project, here `web`, `.npmrc` takes the token from a variable:
+
+```ini title="web/.npmrc"
+//registry.npmjs.org/:_authToken=${NPM_TOKEN}
+```
+
+The step that runs `npm ci` gets the variable from the secret with the ID `npm`:
+
+```dockerfile title="web/Dockerfile"
+FROM docker.io/library/node:24-slim
+WORKDIR /app
+COPY package.json package-lock.json .npmrc ./
+RUN --mount=type=secret,id=npm,env=NPM_TOKEN npm ci
+COPY . .
+CMD ["npm", "start"]
+```
+
+Store the token, which is in the variable `NPM_TOKEN` here, and build:
+
+```sh
+printf '%s' "$NPM_TOKEN" | capsid secret put npm
+capsid build web -t web --secret npm
+```
+
+`--secret npm=team-npm` gives the step the secret `team-npm` under the ID `npm`.
+
+A step that clones a private repository needs an SSH key.
+It also has to know the Git server's host key, which `ssh-keyscan` fetches:
+
+```dockerfile
+FROM docker.io/library/alpine:3.22
+RUN apk add --no-cache git openssh-client
+RUN mkdir -m 700 /root/.ssh && ssh-keyscan git.example.com > /root/.ssh/known_hosts
+RUN --mount=type=ssh git clone git@git.example.com:team/library.git /library
+```
+
+Store the private key as a secret, and pass it with `--ssh`:
+
+```sh
+capsid secret put deploy-key < ~/.ssh/deploy_key
+capsid build library -t library --ssh deploy-key
+```
+
+<Callout type="warn">
+
+Neither is in the image or in the cache, unless a step writes it to a file outside its mount or prints it.
+A value that you pass with `--build-arg` does end up in the image's history.
+
+</Callout>
+
+## Use a private registry
+
+Store the registry's password as a secret, and log the project in:
+
+```sh
+read -rsp 'Password: ' PASSWORD
+printf '%s' "$PASSWORD" | capsid secret put registry-password
+capsid registry login registry.example.com --username ci --secret registry-password
+```
+
+A Dockerfile can then start `FROM registry.example.com/team/base`, and `--push` stores the finished image there:
+
+```sh
+capsid build greeting -t greeting --push registry.example.com/team/greeting:v1
+```
+
+All builds and pulls of the project use this login from then on.
+
+## What the cache keeps
+
+A step whose inputs didn't change isn't run again, also if the build before failed at a later step.
+`--no-cache` runs every step again, and `--pull` looks up where the tags of the base images lead.
+
+In Firecracker, which runs sandboxes as VMs and is the default, the project's builds share one cache of 20 GiB, a [volume](/docs/concepts/storage#volumes) with the name `build-cache`.
+It can be in one build at a time, so a second build waits for the first.
+To run builds side by side, give each a cache of its own, as in `--cache web` and `--cache api`.
+
+In gVisor, which Capsid uses on hosts without KVM, each image has its own cache, and builds with different `-t` names don't wait for each other.
+It has only the steps of the last build that succeeded, and directories from `RUN --mount=type=cache` start empty in every build.
+
+A cache that no build used for 14 days is removed.
+
+## Limit what a build can reach
+
+A build can reach the public internet.
+`--egress none` closes that, for a Dockerfile that starts `FROM scratch` or whose steps are all in the cache.
+`--allow-host` and `--egress-policy` [allow only some hosts](/docs/guides/restrict-outbound-traffic), which have to include the registries of the base images.
+
+## Leave a build running
+
+A build continues if your connection breaks, and Ctrl-C ends it.
+`--detach` prints the build's ID and returns:
+
+```sh
+capsid build greeting -t greeting --detach
+capsid image builds
+capsid image cancel-build BUILD_ID
+```
+
+`capsid image builds` lists each build for a day after it ended.
+With `--json`, a build that failed has the end of BuildKit's output.
+A build is stopped after an hour, or the time in `--timeout`.
+
+`--cpus`, `--memory-mib`, and `--writable-mib` give the build more than 2 vCPUs, 4 GiB of memory, and 20 GiB of disk.
 
 ## Clean up
 
-`capsid image prune --all` removes every image that nothing uses, `greeting` and all others.
-If you logged in to a registry only for this guide, forget the login and its password:
+```sh
+capsid image rm greeting --yes
+capsid dataset rm build-src-greeting --yes
+capsid volume rm build-cache --yes
+capsid bundle rm BUNDLE_ID
+rm -r greeting bin hello.go
+```
+
+`build-src-greeting` has the files that `capsid build` uploaded, so that a later build sends only the changes.
+
+If you built with secrets or pushed to a registry, remove these too:
 
 ```sh
+capsid image rm web --yes
+capsid dataset rm build-src-web --yes
+capsid image rm library --yes
+capsid dataset rm build-src-library --yes
+capsid secret rm npm
+capsid secret rm deploy-key
 capsid registry logout registry.example.com
 capsid secret rm registry-password
 ```
 
 ## Next
 
+- [Roll back an image to an earlier version](/docs/guides/roll-back-an-image): versions, and what removes them.
+- [Build and deploy from GitHub Actions](/docs/guides/deploy-from-github-actions): the same build for each push.
+- [Deploy a web service with health checks and rollback](/docs/guides/deploy-a-web-service#deploy-your-own-code): build in the same command that deploys.
 - [Images](/docs/concepts/images): the other ways to make an image, such as from a running sandbox or in cached steps.
-- [Deploy a web service](/docs/guides/deploy-a-web-service): run the image with several replicas.
-- [Pass secrets to a sandbox](/docs/guides/pass-secrets): what a secret is, and how to change it.

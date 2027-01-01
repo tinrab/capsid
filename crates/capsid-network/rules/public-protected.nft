@@ -1,0 +1,2 @@
+# Appended to public.nft: the node addresses an instance must not reach.
+add element inet capsid_instance protected4 { @CAPSID_PROTECTED@ }

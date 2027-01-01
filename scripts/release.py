@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tomllib
 from pathlib import Path
 
 import scratch
@@ -54,6 +55,16 @@ def archive_name(top):
     return f"{top}-{ARCHITECTURE}-linux.tar.gz"
 
 
+def workspace_version():
+    manifest = tomllib.loads((REPO / "crates/capsid/Cargo.toml").read_text())
+    return manifest["package"]["version"]
+
+
+def built_release(version):
+    """The archive for servers, where a build of `version` leaves it."""
+    return REPO / "dist" / version / archive_name(f"capsid-{version}")
+
+
 def output(*command):
     return subprocess.check_output(command, cwd=REPO, text=True).strip()
 
@@ -75,7 +86,7 @@ def write_licenses(directory, version):
     for source in sorted(nix_build("third-party-licenses").iterdir()):
         copy(source, directory / source.name)
     copy(REPO / "LICENSE", directory / "capsid.txt")
-    copy(REPO / "capsid-screen/src/viewer.licenses.txt", directory / "novnc.txt")
+    copy(REPO / "crates/capsid-screen/src/viewer.licenses.txt", directory / "novnc.txt")
     rust = rust_sysroot() / "share/doc/rust/COPYRIGHT-library.html"
     copy(rust, directory / "rust.html")
     crates = directory / "crates.html"

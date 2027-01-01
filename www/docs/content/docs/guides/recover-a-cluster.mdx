@@ -1,9 +1,11 @@
 ---
 title: Recover a cluster that lost its controllers
-description: Bring a cluster back when most or all controllers are gone, from one that survived or from a snapshot, and certify a host again.
+description: Restore the quorum of a Capsid cluster when most or all controllers are gone, from one that survived or a backup, and let back in a host that was off for weeks.
 ---
 
-In this guide, you bring back a cluster that has no leader.
+The **controllers** of a Capsid [cluster](/docs/concepts/clusters) keep its records and decide what runs on which host.
+One of them, the **leader**, makes the changes, and a majority of them has to run for that: two of three, or three of five.
+In this guide, you bring back a cluster that has no leader, so that you can deploy and start things again.
 How depends on what's left: enough controllers, one, or none.
 You also certify a host that was off for more than a week.
 
@@ -11,18 +13,19 @@ Most sandboxes keep running without a leader, so take the time to find out which
 A sandbox with `--standby always` is paused after 20 seconds without one, and durables with storage refuse requests.
 [When things fail](/docs/architecture/failures#most-controllers-or-all-of-them) lists what stops.
 
-| What you see                                                               | What to do                                                                 |
-| -------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `capsid cluster controllers` shows no leader, and some controllers are off | [Start enough of them](#start-enough-controllers)                          |
-| Most controllers are gone for good, and one has its disk                   | [Rebuild from that one](#rebuild-from-one-controller)                      |
-| The disks of all controllers are gone                                      | [Restore a snapshot](/docs/guides/back-up-the-controllers)                 |
-| One of three controllers is gone                                           | [Replace it](/docs/guides/run-three-controllers#replace-a-controller)      |
-| A worker is `offline`, and its log says that its certificate ended         | [Certify the host again](#certify-a-host-again)                            |
-| A worker is gone for good                                                  | [Forget it](/docs/guides/drain-or-replace-a-host#when-it-isnt-coming-back) |
+| What you see                                                               | What to do                                                                              |
+| -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `capsid cluster controllers` shows no leader, and some controllers are off | [Start enough of them](#start-enough-controllers)                                       |
+| Most controllers are gone for good, and one has its disk                   | [Rebuild from that one](#rebuild-from-one-controller)                                   |
+| The disks of all controllers are gone                                      | [Restore a backup](/docs/guides/back-up-a-cluster#restore-with-the-hosts-that-are-left) |
+| All hosts are gone                                                         | [Restore on new hosts](/docs/guides/back-up-a-cluster#restore-on-new-hosts)             |
+| One of three controllers is gone                                           | [Replace it](/docs/guides/run-three-controllers#replace-a-controller)                   |
+| A worker is `offline`, and its log says that its certificate ended         | [Certify the host again](#certify-a-host-again)                                         |
+| A worker is gone for good                                                  | [Forget it](/docs/guides/drain-or-replace-a-host#when-it-isnt-coming-back)              |
 
 ## Before you start
 
-- You need root on the controllers.
+- You need root on the controllers, in a cluster whose hosts were set up with [`capsid install`](/docs/installation) or `capsid cluster up`.
 - The rebuild needs no snapshot and no seal file besides the one that's on the controller.
 
 The examples use controllers at `10.0.0.10`, `10.0.0.12`, and `10.0.0.13`.
@@ -38,8 +41,8 @@ sudo capsid cluster controllers
 ```
 
 ```txt
-MEMBER  ROLE       TERM  LEADER  VOTERS  LEARNERS  LOG   APPLIED  SNAPSHOT
-2       candidate  41    -       1,2,3   -         1169  1169     898
+MEMBER  ROLE       TERM  LEADER  VOTERS  LEARNERS  LOG   APPLIED  SNAPSHOT  RESTORE
+2       candidate  41    -       1,2,3   -         1169  1169     898       -
 ```
 
 If a controller's disk is intact, bring that host back with the same address, and start its daemon:
@@ -87,7 +90,7 @@ controller 2, last active 6m ago: term 41, last entry 1171; it knew that the ent
 this host is controller 2 as node 5d0c1c1e-3f0e-4a55-9a43-0f6f4f2b7f10, at 10.0.0.12:7000
 the files it had are in /var/lib/capsid/replaced-1796117400000
 
-Start its daemon now.
+Start its daemon now. Hosts keep what this state doesn't have until you run `capsid cluster snapshot accept`.
 These workers reconnect automatically:
   ea4b271b-5a42-4229-b6c5-76d5bd588640
 These hosts had controllers, and come back with `capsid node join-controller --replace`:
@@ -100,7 +103,7 @@ Capsid is ready at unix:///run/capsid/api.sock (system service capsid.service)
 The controller is the leader at once, and its log also has the entries that it didn't know to be agreed on, since somebody may have been told that they were.
 
 The workers know the addresses of all controllers, so they find this one.
-If its address has to change, use `--endpoint` as in [a restore](/docs/guides/back-up-the-controllers#at-another-address).
+If its address has to change, use `--endpoint` as in [a restore](/docs/guides/back-up-a-cluster#at-another-address).
 
 ## Bring the other controllers back
 
@@ -228,6 +231,13 @@ sudo capsid workload ls
 All controllers are in `VOTERS`, all workers are `online`, and workloads have their replicas.
 A worker that hasn't come back since a rebuild or a restore is `awaited`.
 
+After a rebuild or a restore, hosts keep files that the cluster doesn't know.
+Once nothing is missing, [let them delete those files](/docs/guides/back-up-a-cluster#accept-the-restore):
+
+```sh
+sudo capsid cluster snapshot accept
+```
+
 ## Clean up
 
 Remove the old state, which holds the cluster's records and the controller's own key, and the files that you copied between hosts:
@@ -237,10 +247,10 @@ sudo sh -c 'rm -r /var/lib/capsid/replaced-*'
 sudo rm -f /root/controller-3.json /root/request.json /root/certificate.json
 ```
 
-Make a [snapshot](/docs/guides/back-up-the-controllers#save-a-snapshot) of the recovered cluster.
+Then [back up](/docs/guides/back-up-a-cluster#start-the-backups) the recovered cluster with `capsid cluster backup run`, or save a snapshot to a file.
 
 ## Next
 
 - [When things fail](/docs/architecture/failures) says what works without a leader, and what each failure loses.
-- [Back up and restore the controllers](/docs/guides/back-up-the-controllers)
-- [Run three controllers](/docs/guides/run-three-controllers)
+- [Back up a cluster and restore it](/docs/guides/back-up-a-cluster)
+- [Run three controllers for high availability](/docs/guides/run-three-controllers)

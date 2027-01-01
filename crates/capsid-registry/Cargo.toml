@@ -1,0 +1,38 @@
+[package]
+name = "capsid-registry"
+description = "An OCI registry client for Capsid that pulls and pushes images, anonymous or with credentials."
+version = "0.1.0-alpha.7"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/capsid-registry"
+license.workspace = true
+readme = "README.md"
+keywords = ["oci", "registry", "docker", "container", "image"]
+categories = ["web-programming::http-client"]
+include.workspace = true
+
+[dependencies]
+base64.workspace = true
+capsid-core.workspace = true
+capsid-image.workspace = true
+capsid-model.workspace = true
+capsid-oci-spec = { workspace = true, features = ["image", "distribution"] }
+capsid-protocol.workspace = true
+futures-util.workspace = true
+http-auth.workspace = true
+reqwest = { workspace = true, features = ["rustls", "stream"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "rt", "time"] }
+tokio-util = { workspace = true, features = ["io"] }
+url.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "sync"] }
+
+[lints]
+workspace = true

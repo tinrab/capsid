@@ -1,0 +1,38 @@
+[package]
+name = "capsid-offsite"
+description = "Backups of a Capsid cluster in an S3 bucket: a client for the bucket, sealed pieces that backups share, and the index of each backup."
+version = "0.1.0-alpha.7"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/capsid-offsite"
+license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "backup", "s3", "encryption"]
+categories = ["cryptography", "network-programming"]
+include.workspace = true
+
+[dependencies]
+aws-lc-rs.workspace = true
+bytes.workspace = true
+capsid-core.workspace = true
+capsid-host.workspace = true
+capsid-model.workspace = true
+capsid-protocol.workspace = true
+futures-util.workspace = true
+reqwest = { workspace = true, features = ["rustls", "stream"] }
+rusty-s3.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "time"] }
+tokio-util = { workspace = true, features = ["io"] }
+url.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

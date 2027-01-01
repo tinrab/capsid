@@ -1,24 +1,26 @@
 ---
-title: Fit more sandboxes on a host
-description: Let a Capsid worker promise its memory more than once, choose how often, and see what happens when sandboxes want more than there is.
+title: Overcommit memory to fit more sandboxes on a host
+description: Overcommit a host's memory so that several times as many VMs fit, reserve what each needs for sure, and see what happens when memory runs out.
 ---
 
-In this guide, you let a host run several times as many sandboxes as their sizes would allow.
+By default, a host with 64 GiB of memory runs at most 64 GiB of [sandboxes](/docs/concepts), even if most of them use a tenth of their size.
+In this guide, you let the host run several times as many.
 Each sandbox says how much memory it needs for sure, and shares the rest of the host's memory with the others.
+When memory runs out, Capsid puts idle sandboxes to sleep: it saves their memory to disk and wakes them at their next use.
 
 This helps if most of your sandboxes sit idle, such as those of agents and browsers, or use much less than their size.
 It doesn't help if they are all busy at the same time.
 
 ## Before you start
 
-- You need root on a host that was set up with [`capsid install`](/docs/installation), and the flags that its daemon has.
-  [Change the daemon's flags](/docs/guides/change-the-daemons-flags#see-the-flags-it-has) shows how to list them.
-- The sandboxes must be [able to sleep](/docs/reference/sleep-and-standby#what-can-sleep).
+- You need root on a host that was set up with [`capsid install`](/docs/installation).
+  It can be a single host or a worker of a cluster.
+- The sandboxes must be [able to sleep](/docs/reference/sleep-and-standby#what-can-sleep), which those in Docker aren't.
 - You need disk space for sandboxes that Capsid puts to sleep.
 
 ## See what your sandboxes use
 
-Run your usual sandboxes for a while, and look at the worker:
+Run your usual sandboxes for a while, and look at the host, which the output calls a worker:
 
 ```sh
 capsid --all-projects top --once
@@ -33,12 +35,16 @@ Forks of one VM share memory, and `MEMORY USED` divides what they share among th
 ## Allow the overcommit
 
 The daemon needs `--memory-overcommit`.
-This command keeps no other flag, so add those that your daemon has:
+`capsid install` writes all flags of the daemon again, so look first which ones it has, and add those to the second command:
 
 ```sh
+systemctl cat capsid | grep ExecStart
 sudo capsid install -- --memory-overcommit 2
 ```
 
+On a worker that joined a cluster, the service is `capsid-worker`.
+You leave out `--guest-assets`, `--seal-file`, and `--state-dir`, which are always there.
+Flags that `capsid install` doesn't know itself go after `--`, as [Change the flags of the Capsid daemon](/docs/guides/change-the-daemons-flags) explains.
 Sandboxes keep running while the daemon restarts.
 
 The sizes of all sandboxes on the host may now add up to twice its memory.
@@ -54,6 +60,7 @@ capsid run -d --name helper --memory-mib 2048 --memory-reserve-mib 512 --sleep-a
 
 `helper` sees 2 GiB of memory.
 It has 512 MiB for sure, and gets the rest while the host has it.
+`--sleep-after 10m` puts it to sleep once it has been [idle](/docs/reference/sleep-and-standby#what-counts-as-idle) for 10 minutes, which frees its memory before the host runs short.
 
 Reserve what the sandbox uses while it sits idle or does light work.
 If you reserve too little, the sandbox stands still whenever the others leave no memory for the rest of what it needs.
@@ -89,7 +96,7 @@ capsid events --all-projects | grep -E 'stalled|displaced'
 
 Idle sandboxes that sleep for others are normal.
 If sandboxes stall every day, or busy ones are displaced, the host has promised too much.
-Lower the overcommit, raise the reserves of the sandboxes that stall, or [add a worker](/docs/guides/add-workers).
+Lower the overcommit, raise the reserves of the sandboxes that stall, or [add a host](/docs/guides/add-workers).
 
 If you lower the overcommit, the sandboxes that run keep running, and no more start until enough of them have stopped.
 
@@ -115,5 +122,5 @@ sudo capsid install
 ## Next
 
 - [Memory on a worker](/docs/architecture/workers#promising-memory-more-than-once): how grants work.
-- [Let idle sandboxes sleep](/docs/guides/let-idle-sandboxes-sleep): give memory back before anybody needs it.
+- [Put idle sandboxes to sleep and wake them on demand](/docs/guides/let-idle-sandboxes-sleep): give memory back before anybody needs it.
 - [Checkpoint and fork](/docs/guides/checkpoint-and-fork#start-copies-from-the-checkpoint): start more forks than fit at once.

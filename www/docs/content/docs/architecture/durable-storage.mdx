@@ -113,7 +113,7 @@ When an alarm is due, it opens the object and reads the alarm from the database,
 
 Once the handler and its `waitUntil` work are done, a commit of its own clears the alarm, unless the handler set a new one.
 So if the owner is lost between the handler's last commit and this one, the alarm runs again on the next owner.
-A handler that fails is [tried again](/docs/reference/durable-object#alarms) a few times.
+A handler that fails is [tried again](/docs/reference/durable-object#alarms) until it succeeds.
 An alarm whose script host is lost runs on the next owner.
 
 For script classes, nothing on the leader watches alarms.
@@ -161,7 +161,7 @@ Until then, sandboxes of the shard's keys wait before they load or commit.
 
 The guest agent keeps the database file on the sandbox's own disk and answers the [storage routes](/docs/reference/guest-api-durables#storage-of-a-durable-sandbox) of the guest API from it.
 It also delivers the alarm, through its worker, in turn with the key's other requests.
-If the handler fails, the agent tries again after 2, 4, 8, 16, and 32 seconds, and then clears the alarm.
+If the handler fails, the agent tries again after 2 seconds, then 4, doubling up to an hour, and tells the worker when the next try is due.
 
 Every 2 seconds, the worker reports which sandboxes had requests or open connections, and the alarm of each one.
 The leader keeps those sandboxes running for their idle time, and starts a stopped one when its alarm is due.
@@ -214,12 +214,16 @@ A draining worker's replicas move to other workers too.
 A worker that other workers can't reach, one with `--control-only`, keeps no replicas.
 
 `capsid cluster forget NODE` removes the worker from every shard's replicas, and the leader picks a replacement.
+If it was the last one, the shard is lost, and calls to its keys are refused.
+If the newest [backup of the cluster](/docs/architecture/storage#backups-of-the-whole-cluster) has the shard, one worker fetches its databases from the bucket.
+The shard then takes calls again, and other workers get copies as after any other loss.
 A worker deletes its copy of a shard as soon as its routes no longer name it, also when it was down at the time and returns later.
+While a [restored state isn't accepted](/docs/guides/back-up-a-cluster#accept-the-restore), it keeps the copy.
 
 ## One or two workers
 
 A cluster of one worker keeps one copy of each shard.
-If it loses the disk, the data is lost.
+If it loses the disk, only a [backup of the cluster](/docs/architecture/storage#backups-of-the-whole-cluster) has the data.
 
 A cluster of two keeps two copies, and both must have a commit before it's acknowledged.
 When one worker is lost, commits stop, and so does failover, since one of two isn't a majority.

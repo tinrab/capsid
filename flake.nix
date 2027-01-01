@@ -41,7 +41,8 @@
         ];
         # The one kernel every Firecracker guest boots. Its configuration is
         # that of Firecracker's CI kernel 6.1.188, with CONFIG_QFMT_V2 for the
-        # quotas of workspaces and CONFIG_DM_CRYPT for encrypted volumes.
+        # quotas of workspaces, CONFIG_DM_CRYPT for encrypted volumes, and
+        # CONFIG_EROFS_FS for the disks of datasets.
         guestKernel = pkgs.gcc14Stdenv.mkDerivation {
           pname = "capsid-guest-kernel";
           version = "6.1.188";
@@ -238,7 +239,6 @@
             iptables
             nftables
             conntrack-tools
-            dnsmasq
             passt # pasta: the uplink of a confined sandbox.
 
             # BGP and VRRP for the addresses that edges share.
@@ -247,6 +247,9 @@
 
             # A test ACME CA and its mock DNS, for the edge's certificates.
             pebble
+
+            # An S3 service in a directory, for backups in a bucket.
+            versitygw
 
             # Guest filesystem/image utilities.
             e2fsprogs

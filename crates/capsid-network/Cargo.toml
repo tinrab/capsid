@@ -1,0 +1,35 @@
+[package]
+name = "capsid-network"
+description = "Network namespaces for Capsid guests, with uplinks and nftables egress and protection rules."
+version = "0.1.0-alpha.7"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/capsid-network"
+license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "netns", "nftables", "networking", "linux"]
+categories = ["network-programming", "os::linux-apis"]
+include = ["src/**", "rules/**", "/Cargo.toml", "/README.md"]
+
+[dependencies]
+capsid-attempt.workspace = true
+capsid-core.workspace = true
+capsid-egress.workspace = true
+capsid-error.workspace = true
+capsid-fault.workspace = true
+capsid-host.workspace = true
+capsid-identity.workspace = true
+capsid-model.workspace = true
+capsid-p2p.workspace = true
+capsid-protocol.workspace = true
+capsid-task.workspace = true
+ipnet.workspace = true
+nix = { workspace = true, features = ["sched"] }
+rustix = { workspace = true, features = ["process"] }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

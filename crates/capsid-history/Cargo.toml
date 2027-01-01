@@ -1,0 +1,22 @@
+[package]
+name = "capsid-history"
+description = "The history of a database's clients, and a checker that finds operations which contradict each other."
+version = "0.1.0-alpha.7"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/capsid-history"
+license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "linearizability", "history", "jepsen", "database"]
+categories = ["database", "development-tools::testing"]
+include.workspace = true
+
+[dependencies]
+capsid-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

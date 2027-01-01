@@ -1,0 +1,628 @@
+pub mod transfer;
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs,
+    ops::ControlFlow,
+    path::PathBuf,
+    time::Duration,
+};
+
+use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
+use capsid_core::{IgnoreNotFound, files, units::MIB};
+use capsid_disk::{Disk, DiskLease};
+use capsid_error::{Error, Result};
+use capsid_fault as fault;
+use capsid_host::{Entries, StateRoot};
+use capsid_model::{
+    AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, ObservedState, RequestId, Runtime,
+    RuntimeMode, Validate,
+    management::{Desired, Intent, MAX_JOBS, MEMORY_MIB},
+    time::UnixMillis,
+    versions,
+};
+use capsid_placement::reservation::Reservations;
+use capsid_protocol::copy;
+use capsid_runtime::{Channel, Drivers, Purpose, gvisor::Writable};
+use serde::{Deserialize, Serialize};
+
+use crate::{Worker, admission::reserved_memory, retention::remove_attempt_files};
+
+capsid_core::named_enum! {
+    // Whether a job's record is kept after its helper is collected. A released
+    // job is deleted; a retained one stays for its owner to read the outcome.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    pub enum Disposal {
+        Retain = "retain",
+        Release = "release",
+    }
+}
+
+capsid_core::named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    enum Phase {
+        Open = "open",
+        Closing = "closing",
+        // The supervisor and its runtime are confirmed gone.
+        Terminated = "terminated",
+        // The attempt directory and jail are removed.
+        Collected = "collected",
+    }
+}
+
+struct Boot {
+    id: AttemptId,
+
+    request: RequestId,
+
+    expires_at: UnixMillis,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Job {
+    schema_version: u32,
+
+    source_attempt: AttemptId,
+
+    request: RequestId,
+
+    config: SupervisorConfig,
+
+    phase: Phase,
+
+    disposal: Disposal,
+
+    error: Option<String>,
+}
+
+capsid_host::versioned!(Job => versions::STATE_RECORD);
+
+impl Job {
+    fn belongs_to(&self, attempt: AttemptId) -> bool {
+        self.config.attempt == attempt && matches!(self.config.purpose, Purpose::Files { .. })
+    }
+
+    fn terminated(&self) -> bool {
+        self.phase >= Phase::Terminated
+    }
+
+    fn close(&mut self) {
+        self.phase = self.phase.max(Phase::Closing);
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum State {
+    Pending,
+    Ready {
+        channel: Channel,
+        attempt: AttemptId,
+    },
+    Terminated {
+        error: Option<String>,
+    },
+}
+
+pub struct Controller {
+    root: StateRoot,
+
+    mode: RuntimeMode,
+
+    drivers: Drivers,
+
+    jobs: HashMap<AttemptId, Job>,
+}
+
+impl Controller {
+    pub fn open(root: &StateRoot, mode: RuntimeMode, drivers: Drivers) -> Result<Self> {
+        let directory = root.management();
+        files::private_directory(&directory)?;
+        let garbage = root.management_garbage();
+        files::private_directory(&garbage)?;
+        // Only a job with durable termination proof is renamed here. Partial
+        // recursive collection never destroys the active job's recovery record.
+        for (_, path) in capsid_host::named_entries::<AttemptId>(&garbage, Entries::Strict)? {
+            files::private_directory(&path)?;
+            fs::remove_dir_all(path)?;
+        }
+
+        capsid_host::sync_directory(&garbage)?;
+        let mut jobs = HashMap::new();
+        for (attempt, entry) in
+            capsid_host::named_entries::<AttemptId>(&directory, Entries::Strict)?
+        {
+            let path = root.management_job(attempt);
+            // Metadata is published before any supervisor launch. A crash before
+            // publication owns only this empty staging directory.
+            let mut job: Job = if let Some(job) = capsid_host::read_record_optional(&path)? {
+                job
+            } else {
+                for temporary in fs::read_dir(&entry)? {
+                    let temporary = temporary?;
+                    let metadata = fs::symlink_metadata(temporary.path())?;
+                    let name = temporary.file_name();
+                    if !metadata.is_file() || !name.to_str().is_some_and(files::is_atomic_temporary)
+                    {
+                        return Err(Error::internal(
+                            "unrecognized unpublished management metadata; collection refused",
+                        ));
+                    }
+
+                    fs::remove_file(temporary.path())?;
+                }
+
+                fs::remove_dir(&entry)?;
+                continue;
+            };
+            if !job.belongs_to(attempt) || jobs.len() >= MAX_JOBS {
+                return Err(Error::corrupt(
+                    "invalid management job identity, role, or count",
+                ));
+            }
+
+            // HTTP tasks from the old controller no longer exist. Stop and
+            // collect their helper before permitting another writer.
+            job.close();
+            job.disposal = Disposal::Retain;
+            capsid_host::atomic_json(&path, &job)?;
+            jobs.insert(attempt, job);
+        }
+        Ok(Self {
+            root: root.to_owned(),
+            mode,
+            drivers,
+            jobs,
+        })
+    }
+
+    fn directory(&self, id: AttemptId) -> PathBuf {
+        self.root.management_attempt(id)
+    }
+
+    fn save(&self, job: &Job) -> Result<()> {
+        Ok(capsid_host::atomic_json(
+            &self.root.management_job(job.config.attempt),
+            job,
+        )?)
+    }
+
+    pub fn busy(&self, instance: InstanceId) -> bool {
+        self.jobs
+            .values()
+            .any(|job| job.config.instance == instance && !job.terminated())
+    }
+
+    pub fn reservations(&self) -> Result<Reservations> {
+        self.jobs
+            .values()
+            .try_fold(Reservations::default(), |sum, job| {
+                Ok(sum
+                    + Reservations {
+                        disk_bytes: copy::MAX_BYTES,
+                        ..if job.terminated() {
+                            Reservations::default()
+                        } else {
+                            reserved_memory(&job.config.spec)?
+                        }
+                    })
+            })
+    }
+
+    pub fn start_authorized(
+        &mut self,
+        instance: &Instance,
+        intent: &Intent,
+        worker: &mut Worker,
+        all: &[Instance],
+    ) -> Result<AttemptId> {
+        intent.validate()?;
+        if intent.instance != instance.id
+            || intent.source_attempt != instance.attempt
+            || intent.desired != Desired::Open
+            || UnixMillis::now() >= intent.expires_at
+        {
+            return Err(Error::denied(
+                "management boot differs from its live reservation",
+            ));
+        }
+        self.start_job(
+            instance,
+            Boot {
+                id: intent.id,
+                request: intent.request_id,
+                expires_at: intent.expires_at,
+            },
+            worker,
+            all,
+        )
+    }
+
+    fn start_job(
+        &mut self,
+        instance: &Instance,
+        boot: Boot,
+        worker: &Worker,
+        all: &[Instance],
+    ) -> Result<AttemptId> {
+        if self.busy(instance.id) || self.jobs.len() >= MAX_JOBS {
+            return Err(Error::busy(
+                "file-management capacity is busy; retry after the active copy finishes",
+            ));
+        }
+
+        if instance.desired == DesiredState::Absent
+            || !instance.observed.ended()
+            || !worker.instance_terminated(instance)?
+        {
+            return Err(Error::busy(
+                "file management requires confirmed application VM termination",
+            ));
+        }
+
+        if !self.retained(instance)? {
+            return Err(Error::not_found(
+                "instance has no retained writable filesystem",
+            ));
+        }
+
+        let mut spec = instance.spec.clone();
+        spec.private_network = None;
+        spec.egress = EgressPolicy::None;
+        spec.published_ports.clear();
+        spec.exposed_ports.clear();
+        spec.resources.vcpus = 1;
+        spec.resources.memory_mib = MEMORY_MIB;
+        worker.admit_management(&spec, all, copy::MAX_BYTES.div_ceil(MIB))?;
+        let attempt = boot.id;
+        if self.directory(attempt).try_exists()? || self.root.attempt(attempt).try_exists()? {
+            return Err(Error::conflict(
+                "management identity has prior recovery metadata",
+            ));
+        }
+
+        let vm_files = match spec.runtime {
+            Runtime::Firecracker => Some(worker.images.management_files(instance)?),
+            Runtime::Gvisor | Runtime::Docker | Runtime::Host => None,
+        };
+        let job = Job {
+            schema_version: versions::STATE_RECORD,
+            source_attempt: instance.attempt,
+            request: boot.request,
+            config: SupervisorConfig {
+                vm_files,
+                egress: None,
+                restore: None,
+                startup_workspaces: Vec::new(),
+                private_context: None,
+                publisher: None,
+                require_existing_disk: true,
+                growing: BTreeMap::new(),
+                purpose: Purpose::Files {
+                    expires_at: boot.expires_at,
+                },
+                network: Default::default(),
+                network_mib: instance.network_mib,
+                project: instance.project,
+                instance: instance.id,
+                attempt,
+                spec,
+                changes: 0,
+                lifetime_ends_at: None,
+                mode: self.mode,
+                runtime: self.drivers.runtime(instance.spec.runtime)?,
+                gpus: None,
+            },
+            phase: Phase::Open,
+            disposal: Disposal::Retain,
+            error: None,
+        };
+        files::private_directory(&self.directory(attempt))?;
+        self.save(&job)?;
+        self.jobs.insert(attempt, job);
+        // Poll owns bootstrap from this point; failure or controller loss never
+        // discards the reservation or creates a second logical job.
+        Ok(attempt)
+    }
+
+    fn retained(&self, instance: &Instance) -> Result<bool> {
+        Ok(match instance.spec.runtime {
+            Runtime::Firecracker => self
+                .root
+                .instance(instance.id)
+                .private_disk()
+                .try_exists()?,
+            Runtime::Gvisor => match Writable::of(&self.root, instance.id, self.mode) {
+                Writable::Disk(path) | Writable::Directory(path) => path.try_exists()?,
+            },
+            Runtime::Docker => self.drivers.engine()?.exists(instance.id)?,
+            Runtime::Host => self.root.instance(instance.id).host_root().try_exists()?,
+        })
+    }
+
+    pub fn close(&mut self, id: AttemptId, disposal: Disposal) -> Result<()> {
+        let path = self.root.management_job(id);
+        let job = self
+            .jobs
+            .get_mut(&id)
+            .ok_or_else(|| Error::not_found("management job not found"))?;
+        if job.phase >= Phase::Closing && job.disposal >= disposal {
+            return Ok(());
+        }
+
+        job.close();
+        job.disposal = job.disposal.max(disposal);
+        Ok(capsid_host::atomic_json(&path, job)?)
+    }
+
+    pub fn state(&self, id: AttemptId) -> Result<State> {
+        let job = self
+            .jobs
+            .get(&id)
+            .ok_or_else(|| Error::not_found("management job not found"))?;
+        if job.phase == Phase::Collected {
+            return Ok(State::Terminated {
+                error: job.error.clone(),
+            });
+        }
+
+        let snapshot = Snapshot::load(&self.root, id)?;
+        if job.phase == Phase::Open
+            && snapshot
+                .is_some_and(|snapshot| matches!(snapshot.observed, ObservedState::Running { .. }))
+        {
+            return Ok(State::Ready {
+                channel: Channel::of(&self.root, &job.config.launch()),
+                attempt: id,
+            });
+        }
+        Ok(State::Pending)
+    }
+
+    pub fn poll(&mut self, worker: &mut Worker) -> Result<()> {
+        let ids: Vec<_> = self.jobs.keys().copied().collect();
+        let mut failed = None;
+        for id in ids {
+            if let Err(error) = self.poll_one(id, worker) {
+                failed.get_or_insert(error);
+            }
+        }
+        failed.map_or(Ok(()), Err)
+    }
+
+    pub fn ids(&self) -> Vec<AttemptId> {
+        self.jobs.keys().copied().collect()
+    }
+
+    pub fn matches(&self, intent: &Intent) -> bool {
+        self.jobs.get(&intent.id).is_some_and(|job| {
+            job.config.instance == intent.instance
+                && job.source_attempt == intent.source_attempt
+                && job.request == intent.request_id
+                && matches!(
+                    job.config.purpose,
+                    Purpose::Files { expires_at, .. } if expires_at == intent.expires_at
+                )
+        })
+    }
+
+    fn poll_one(&mut self, id: AttemptId, worker: &mut Worker) -> Result<()> {
+        let mut job = self
+            .jobs
+            .remove(&id)
+            .ok_or_else(|| Error::internal("management job disappeared"))?;
+        let result = self.advance(&mut job, worker);
+        if !matches!(result, Ok(true)) {
+            self.jobs.insert(id, job);
+        }
+        result.map(|_| ())
+    }
+
+    fn advance(&self, job: &mut Job, worker: &mut Worker) -> Result<bool> {
+        let phase = job.phase;
+        let had_error = job.error.is_some();
+        if !job.terminated() {
+            if self.watch(job, worker)?.is_break() {
+                return Ok(false);
+            }
+
+            if !job.terminated() && (job.phase != phase || job.error.is_some() != had_error) {
+                self.save(job)?;
+            }
+        }
+
+        if !job.terminated() {
+            return Ok(false);
+        }
+        self.collect(job, phase)
+    }
+
+    fn watch(&self, job: &mut Job, worker: &mut Worker) -> Result<ControlFlow<()>> {
+        let id = job.config.attempt;
+        let directory = self.root.attempt(id);
+        files::private_directory(&directory)?;
+        if !directory.supervisor().try_exists()? {
+            capsid_host::atomic_json(&directory.supervisor(), &job.config)?;
+        }
+
+        if job.phase == Phase::Closing && !directory.stop().try_exists()? {
+            capsid_host::atomic_json(
+                &directory.stop(),
+                &StopIntent {
+                    requested_at: UnixMillis::now(),
+                    grace_ms: 0,
+                    by_host: false,
+                },
+            )?;
+        }
+
+        // A missing snapshot is bootstrap, not proof of no launch. A
+        // duplicate supervisor must acquire the same claim and observe stop.
+        match Snapshot::load(&self.root, id)? {
+            Some(snapshot) => {
+                self.observe(job, &snapshot)?;
+                Ok(ControlFlow::Continue(()))
+            }
+            None => self.launch(job, worker),
+        }
+    }
+
+    fn observe(&self, job: &mut Job, snapshot: &Snapshot) -> Result<()> {
+        if matches!(
+            snapshot.observed,
+            ObservedState::Unknown { .. } | ObservedState::Failed { .. }
+        ) {
+            if job.error.is_none() {
+                job.error = Some(format!("file-management guest: {:?}", snapshot.observed));
+            }
+
+            job.close();
+        }
+
+        let boot = capsid_host::boot_id()?;
+        let old_boot = snapshot.supervisor.boot != boot;
+        if snapshot.supervisor.is_live(&boot)? {
+            return Ok(());
+        }
+
+        let id = job.config.attempt;
+        let ended = old_boot || self.runtime_ended(job, snapshot)?;
+        if !ended || !self.service_stopped(id)? {
+            return Ok(());
+        }
+
+        let clean = matches!(snapshot.runtime, ProcessState::Exited { .. })
+            && matches!(snapshot.observed, ObservedState::Stopped { .. });
+        if job.phase != Phase::Closing || !clean {
+            job.error.get_or_insert_with(|| {
+                "file-management supervisor ended without a confirmed clean result".to_owned()
+            });
+        }
+
+        job.phase = Phase::Terminated;
+        Ok(())
+    }
+
+    fn service_stopped(&self, attempt: AttemptId) -> Result<bool> {
+        match &self.drivers.systemd {
+            Some(units) => Ok(units.is_stopped(attempt)?),
+            None => Ok(true),
+        }
+    }
+
+    fn runtime_ended(&self, job: &Job, snapshot: &Snapshot) -> Result<bool> {
+        match &snapshot.runtime {
+            ProcessState::NotStarted | ProcessState::Exited { .. } => Ok(true),
+            ProcessState::Running { process } => {
+                Ok(capsid_host::terminate_and_confirm(process, Duration::ZERO)?)
+            }
+            ProcessState::Starting => Ok(DiskLease::owner_terminated(
+                &self.root,
+                Disk::Instance(job.config.instance),
+                job.config.attempt,
+            )?),
+        }
+    }
+
+    fn launch(&self, job: &Job, worker: &mut Worker) -> Result<ControlFlow<()>> {
+        let id = job.config.attempt;
+        if !self.root.attempt(id).launch_intent().try_exists()?
+            && !worker.hand_over_volume_keys(
+                job.config.instance,
+                job.source_attempt,
+                &job.config.spec,
+                id,
+            )?
+        {
+            return Ok(ControlFlow::Continue(()));
+        }
+
+        // Persist the launch marker before the external launcher. Stop
+        // recovery can safely retry only the unclaimed bootstrap.
+        self.root.attempt(id).write_launch_intent()?;
+
+        if fault::blocked(&self.root, "management_bootstrap", job.request)? {
+            return Ok(ControlFlow::Break(()));
+        }
+
+        worker.launch_supervisor(id, &job.config.spec)?;
+        Ok(ControlFlow::Continue(()))
+    }
+
+    fn collect(&self, job: &mut Job, phase: Phase) -> Result<bool> {
+        // This durable proof precedes deleting the supervisor snapshot.
+        if phase < Phase::Terminated
+            && let Err(error) = self.save(job)
+        {
+            job.phase = phase;
+            return Err(error);
+        }
+
+        let id = job.config.attempt;
+        remove_attempt_files(&self.root, id)?;
+
+        if job.phase < Phase::Collected {
+            job.phase = Phase::Collected;
+            if let Err(error) = self.save(job) {
+                job.phase = Phase::Terminated;
+                return Err(error);
+            }
+        }
+
+        if job.disposal == Disposal::Release {
+            return self.discard(job);
+        }
+        Ok(false)
+    }
+
+    fn discard(&self, job: &Job) -> Result<bool> {
+        let id = job.config.attempt;
+        let active = self.directory(id);
+        let garbage = self.root.management_garbage().join(id.to_string());
+        if active.try_exists()? {
+            if garbage.try_exists()? {
+                return Err(Error::internal("management garbage identity collision"));
+            }
+
+            capsid_host::rename_durable(&active, &garbage)?;
+        }
+
+        if fault::blocked(&self.root, "management_gc_renamed", job.request)? {
+            return Ok(false);
+        }
+
+        fs::remove_dir_all(garbage).ignore_not_found()?;
+        // A discard before this one may have crashed ahead of its syncs.
+        capsid_host::sync_directory(self.root.management())?;
+        capsid_host::sync_directory(self.root.management_garbage())?;
+        Ok(true)
+    }
+}
+
+pub fn recovery_blockers(root: &StateRoot) -> Result<Vec<AttemptId>> {
+    let mut blocked = Vec::new();
+    for (attempt, directory) in
+        capsid_host::named_entries::<AttemptId>(&root.management(), Entries::Strict)?
+    {
+        let path = root.management_job(attempt);
+        if fs::symlink_metadata(&path).ignore_not_found()?.is_none() {
+            if !capsid_host::sorted_entries(&directory)?.is_empty() {
+                blocked.push(attempt);
+            }
+
+            continue;
+        }
+
+        capsid_host::require_regular_file(&path)?;
+
+        let job: Job = capsid_host::read_record(&path)?;
+        if !job.belongs_to(attempt) {
+            return Err(Error::corrupt("invalid management recovery receipt"));
+        }
+        if !job.terminated() || job.disposal != Disposal::Release {
+            blocked.push(attempt);
+        }
+    }
+    Ok(blocked)
+}

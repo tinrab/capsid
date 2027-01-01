@@ -1,0 +1,34 @@
+[package]
+name = "capsid-artifact"
+description = "The content-addressed cache where a Capsid host keeps images and other artifacts."
+version = "0.1.0-alpha.7"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/capsid-artifact"
+license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "cache", "content-addressed", "artifact"]
+categories = ["caching", "filesystem"]
+include.workspace = true
+
+[dependencies]
+capsid-core.workspace = true
+capsid-error.workspace = true
+capsid-host.workspace = true
+capsid-image.workspace = true
+capsid-model.workspace = true
+capsid-protocol.workspace = true
+capsid-runtime.workspace = true
+futures-util.workspace = true
+hyper.workspace = true
+serde.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "rt"] }
+uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+capsid-model = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

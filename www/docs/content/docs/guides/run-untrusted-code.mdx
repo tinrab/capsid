@@ -4,26 +4,36 @@ description: Run code from users or AI agents in a Firecracker VM without networ
 ---
 
 Code that a user sends you, or that an AI agent wrote, shouldn't run next to your application.
-Here you run it in a sandbox: a VM with its own kernel, a fixed size, no network, and a time limit.
+In this guide, you run such code in a **sandbox**: a small VM with its own kernel, a fixed size, no network, and a time limit.
+[Capsid](/docs) starts the sandbox from a Docker image, and your program gets back the code's output and exit status.
+
+You first do it by hand with the `capsid` command, and then from a Python or a TypeScript program.
+At the end, you give the code packages without giving it internet access, and try several things from one starting point.
 
 ## Before you start
 
-You need a [host with Capsid](/docs/installation), and on it:
+You need a [host with Capsid](/docs/installation).
+Run the commands there, in a root shell.
+The host also needs:
 
 - for the Python parts, Python 3.12 or later with `venv`;
 - for the TypeScript part, Node 22.18 or later;
-- for the copies at the end, 25 GiB of free disk space in `/var/lib`, where checkpoints are stored.
+- for the copies at the end, 25 GiB of free disk space in `/var/lib`, because Capsid saves a sandbox there to copy it.
 
 ## Run it from the CLI
 
-Start a sandbox that lives for ten minutes at most:
+Start a sandbox from the image of Python, for ten minutes at most:
 
 ```sh
 capsid run -d --name session-1 --lifetime 10m --cpus 1 --memory-mib 512 \
   docker.io/library/python:3.13-slim -- sleep infinity
 ```
 
-It stops after that time even if the program that started it has crashed.
+- `--lifetime` stops the sandbox after that time, even if the program that started it has crashed.
+- `--cpus` and `--memory-mib` are all that the code can use of the host's processors and memory.
+  For files, it has 2 GiB, unless you set `--writable-mib`.
+- There is no network, because nothing here asks for one.
+- `sleep infinity` keeps the sandbox running, so that you can run commands in it.
 
 Copy the code in and run it:
 
@@ -40,7 +50,7 @@ echo $?
 ```
 
 You get the output and the exit status.
-After 30 seconds, the sandbox ends the command, and the status is 124.
+If the code runs longer than 30 seconds, the sandbox ends it, and the status is 124.
 Add `-i` to let the command read your standard input.
 
 Remove the sandbox:
@@ -59,41 +69,70 @@ python3 -m venv venv
 venv/bin/pip install capsidpy
 ```
 
-It runs the `capsid` command, which has to be installed and able to reach your daemon.
+It runs the `capsid` command, which has to be installed and able to reach your host.
+
+This program runs three pieces of code: one that works, one that fails, and one that never ends.
+Each gets a sandbox of its own, so none of them sees what another left behind:
 
 ```python title="sandbox.py"
 import capsidpy
 
-code = """
-import sys
-print(sys.version)
-"""
 
-with capsidpy.Sandbox.create("docker.io/library/python:3.13-slim", lifetime=600) as sandbox:
-    sandbox.fs.write("/root/main.py", code)
-    process = sandbox.exec("python3", "/root/main.py", timeout=30)
-    print(process.returncode, process.text)
+def run(code):
+    with capsidpy.Sandbox.create("docker.io/library/python:3.13-slim", lifetime=600) as sandbox:
+        sandbox.fs.write("/root/main.py", code)
+        try:
+            process = sandbox.exec("python3", "/root/main.py", timeout=5)
+        except capsidpy.TimedOut:
+            return "stopped after 5 seconds"
+        if process.returncode != 0:
+            return process.stderr.decode(errors="replace")
+        return process.text
+
+
+print(run("print(sum(range(10)))"))
+print(run("import nothing"))
+print(run("while True: pass"))
 ```
 
 ```sh
 venv/bin/python sandbox.py
 ```
 
-It prints `0` and the version of Python in the sandbox.
-The sandbox is removed at the end of the `with` block.
-If the command takes longer than 30 seconds, it's stopped, and you get a `capsidpy.TimedOut`.
+```txt
+45
+
+Traceback (most recent call last):
+  File "/root/main.py", line 1, in <module>
+    import nothing
+ModuleNotFoundError: No module named 'nothing'
+
+stopped after 5 seconds
+```
+
+A failure of the code is a normal result, with a `returncode` other than 0 and the traceback in `stderr`.
+Code that takes too long raises `capsidpy.TimedOut`.
+Either way, the sandbox is removed at the end of the `with` block.
+
+`exec` keeps the whole output in your program's memory.
+For code that could print without end, send the output to a file in the sandbox, and read only its start:
+
+```python
+sandbox.exec("sh", "-c", "exec python3 /root/main.py > /root/out 2>&1", timeout=5)
+print(sandbox.fs.read("/root/out", length=100_000).decode(errors="replace"))
+```
 
 [Python sandboxes](/docs/reference/python-sandboxes) lists everything else a sandbox can do.
 
 ## Run it from TypeScript
 
-Install the SDK in your project:
+Install the SDK in the directory of your program:
 
 ```sh
 npm install @capsidjs/sdk
 ```
 
-`remove` takes the place of the `with` block:
+TypeScript has no `with` block, so `finally` removes the sandbox:
 
 ```ts title="sandbox.mts"
 import { Client } from '@capsidjs/sdk';
@@ -116,10 +155,13 @@ Node runs the file without a build step:
 node sandbox.mts
 ```
 
+It prints `0` and the version of Python in the sandbox.
+Code that takes longer than 30 seconds makes `exec` throw a `TimedOut`, which the SDK exports too.
+
 ## Install packages without giving the code network access
 
 The code may need `pandas`, but you don't want it on the internet.
-Install the packages once, in a sandbox with a network, and save its files as an image:
+Install the packages once, in a sandbox with internet access where no untrusted code runs, and save its files as an image:
 
 ```sh
 capsid run -d --name pandas-setup --egress public docker.io/library/python:3.13-slim -- sleep infinity
@@ -129,7 +171,8 @@ capsid stop pandas-setup
 capsid rm pandas-setup
 ```
 
-Then start the sandboxes from that image, without a network:
+`capsid commit` makes the image `pandas` from the files that changed.
+Start the sandboxes from it, without a network:
 
 ```python title="offline.py"
 import capsidpy
@@ -139,12 +182,21 @@ with capsidpy.Sandbox.create("pandas", lifetime=600) as sandbox:
     print(process.text)
 ```
 
+```sh
+venv/bin/python offline.py
+```
+
+It prints `2.3.3`.
 [Images](/docs/concepts/images#images-from-a-sandbox) says what such an image keeps.
 
 If the code needs some hosts, allow [only those](/docs/guides/restrict-outbound-traffic).
+You can also install packages first, and then [close the sandbox's network](/docs/guides/restrict-outbound-traffic#close-the-network-again) before the code runs.
 Even with `--egress public`, a sandbox can't reach your private network or your cloud's metadata service at `169.254.169.254`.
 
 ## Try several things from the same point
+
+An agent that has set up a project may want to try three ideas from there.
+`fork` makes running copies of a sandbox, each with the memory, programs, and files that the original has at that moment:
 
 ```python title="ideas.py"
 import capsidpy
@@ -156,17 +208,27 @@ with capsidpy.Sandbox.create("pandas", memory_mib=256, writable_mib=512) as sand
         copy.remove()
 ```
 
-Each copy has the memory, programs, and files of the original.
-An agent can try a different idea in each one.
-[Checkpoint and fork a sandbox](/docs/guides/checkpoint-and-fork) has the limits.
+```sh
+venv/bin/python ideas.py
+```
+
+What one copy writes, the others don't see.
+[Checkpoint a running sandbox and fork copies of it](/docs/guides/checkpoint-and-fork) has the limits.
 
 ## Clean up
 
-The sandboxes are removed already, and the image `pandas` stays.
-`capsid image prune --all` removes every image that nothing uses, this one and all others.
+The sandboxes are removed already.
+Remove the image `pandas` and the files:
+
+```sh
+capsid image rm pandas --yes
+rm -r main.py sandbox.py offline.py ideas.py venv
+```
+
+If you used TypeScript, also delete `sandbox.mts`, `node_modules`, and the two `package` files.
 
 ## Next
 
-- [Restrict outbound traffic](/docs/guides/restrict-outbound-traffic): let the code reach some hosts, without giving it your API keys.
-- [Keep sandboxes warm](/docs/guides/keep-sandboxes-warm): hand out sandboxes that have already started.
-- [Connect an agent over MCP](/docs/guides/connect-an-agent-over-mcp): give an agent these sandboxes as tools.
+- [Restrict a sandbox's internet access to a list of hosts](/docs/guides/restrict-outbound-traffic): let the code reach some hosts, without giving it your API keys.
+- [Avoid cold starts with a pool of warm sandboxes](/docs/guides/avoid-cold-starts-with-a-pool): hand out sandboxes that have already started.
+- [Connect a coding agent to Capsid over MCP](/docs/guides/connect-an-agent-over-mcp): give an agent these sandboxes as tools.

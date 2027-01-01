@@ -15,7 +15,7 @@ from acceptance_process import process, remember, stop, wait_until
 from acceptance_suite import Blocked
 from guest_images import rust_constant
 
-API_VERSION = rust_constant("capsid-model/src/api/mod.rs", "VERSION")
+API_VERSION = rust_constant("crates/capsid-model/src/api/mod.rs", "VERSION")
 
 # The exit codes of a failure of Capsid itself, one for each category, and the
 # category each stands for.
@@ -40,11 +40,11 @@ FAILURE = frozenset(EXIT_CODES.values())
 # Longer than the CLI waits for a launch, so that its own failure shows.
 COMMAND_TIMEOUT = 330
 
-# How long the import and preparation of an image may take.
+# How long the import of an image may take.
 IMPORT_TIMEOUT = 900
 
 # States of an instance that has no supervisor any more.
-ENDED = ("stopped", "failed", "removed")
+ENDED = ("stopped", "failed", "interrupted", "removed")
 
 
 def build(capsid):
@@ -111,7 +111,6 @@ class CliSession:
         guest_assets=ASSETS,
         image_storage_mib=None,
         daemon_args=(),
-        default_egress="none",
         environment=None,
         worker=True,
         kvm=True,
@@ -126,10 +125,6 @@ class CliSession:
         # one has no Firecracker runtime.
         if guest_assets is not None:
             self.environment["CAPSID_GUEST_ASSETS"] = str(guest_assets)
-        if default_egress is None:
-            self.environment.pop("CAPSID_EGRESS", None)
-        else:
-            self.environment["CAPSID_EGRESS"] = default_egress
         # Keep a rebuild in another terminal from changing executables halfway
         # through a run or invalidating the report's binary checksum.
         directory = root / "test-bin"
@@ -167,12 +162,11 @@ class CliSession:
             *argv, expected=expected, timeout=timeout, input=input
         ).stdout
 
-    def import_image(self, archive, name, *scope, runtime=None, timeout=IMPORT_TIMEOUT):
+    def import_image(self, archive, name, *scope, timeout=IMPORT_TIMEOUT):
         """Imports an OCI archive or layout under `name`, in the project that
         `scope` selects, such as `("--project", "alpha")`, and returns the name."""
-        selected = ("--runtime", runtime) if runtime else ()
         self.command(
-            *(*scope, "image", "import", *selected, archive, "--name", name),
+            *(*scope, "image", "import", archive, "--name", name),
             timeout=timeout,
         )
         return name
@@ -263,6 +257,13 @@ class CliSession:
         )
         self.cluster_open = True
         return opened
+
+    def shard(self, ledger, number=0):
+        """A shard of `ledger` with its workers, as its operator sees it."""
+        shards = self.json("ledger", "shards", ledger)
+        return next(
+            entry["shard"] for entry in shards if entry["shard"]["number"] == number
+        )
 
     def wait(
         self,

@@ -11,13 +11,11 @@ import json
 import os
 import subprocess
 import tarfile
-import tomllib
 
 from acceptance_arguments import suite_parser
 from acceptance_process import wait_until
 from acceptance_suite import suite
-from release import archive_name
-from repository import REPO
+from release import built_release, workspace_version
 from ubuntu_hosts import Hosts, missing
 
 COUNT = 3
@@ -26,11 +24,6 @@ CREDENTIALS = "operator.json"
 LEFTOVERS = "/opt/capsid /etc/capsid /var/lib/capsid /var/lib/capsid-worker /usr/local/bin/capsid /etc/systemd/system/capsid.service /etc/systemd/system/capsid-worker.service"
 CURRENT_RELEASE = "/opt/capsid/current/release.json"
 BOOT_ID = "/proc/sys/kernel/random/boot_id"
-
-
-def workspace_version():
-    manifest = tomllib.loads((REPO / "capsid/Cargo.toml").read_text())
-    return manifest["package"]["version"]
 
 
 def entry(host, name, role, **fields):
@@ -60,6 +53,7 @@ class Operator:
         with tarfile.open(archive, mode="r|gz") as tar:
             for member in tar:
                 if member.name.endswith("/bin/capsid"):
+                    self.version = member.name.split("/")[0].removeprefix("capsid-")
                     member.name = "capsid"
                     tar.extract(member, directory, filter="data")
                     break
@@ -105,10 +99,6 @@ def actions(report):
 
 def pid(host, unit):
     return host.ssh(f"systemctl show -p MainPID --value {unit}").stdout.strip()
-
-
-def built_release(version):
-    return REPO / "dist" / version / archive_name(f"capsid-{version}")
 
 
 def main():
@@ -260,7 +250,7 @@ def main():
         report.check(
             "a later release is refused without --upgrade",
             unasked.returncode != 0
-            and f"c1: it runs Capsid {version}; --upgrade" in unasked.stderr,
+            and f"c1: it runs Capsid {operator.version}; --upgrade" in unasked.stderr,
         )
 
         second.ssh(f"cp -L {CURRENT_RELEASE} release.json")
@@ -294,7 +284,11 @@ def main():
             and upgraded["stranded"] == {"sandboxes": [], "checkpoints": []}
             and all(
                 listing.split()
-                == [f"/opt/capsid/releases/{next_version}", version, next_version]
+                == [
+                    f"/opt/capsid/releases/{upgrader.version}",
+                    operator.version,
+                    upgrader.version,
+                ]
                 for listing in installed
             ),
         )
@@ -311,7 +305,7 @@ def main():
         member("stop", "box")
         member("start", "box")
         report.check(
-            "an image prepared before the upgrade boots after it",
+            "an image from before the upgrade boots after it",
             member("exec", "box", "--", "echo", "up").strip() == "up",
         )
         operator = upgrader

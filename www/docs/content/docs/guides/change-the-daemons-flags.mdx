@@ -1,17 +1,19 @@
 ---
-title: Change the daemon's flags
-description: See the flags of the daemon on an installed host, and add or drop one by running capsid install again.
+title: Change the flags of the Capsid daemon
+description: See the flags in the systemd service of the Capsid daemon, and add, change, or remove one by running capsid install again.
 ---
 
-In this guide, you change what the daemon on an installed host does, such as whether it serves routes or how much disk space images may take.
-`capsid install` writes the daemon's systemd service, with all its flags, each time it runs.
-To change a flag, you run it again with every flag the daemon should have.
+On each host, a systemd service called the **daemon** runs your sandboxes, and its flags decide what the host does: whether it serves websites, which address the API has, or how much disk space images may take.
+In this guide, you see the flags of an installed host and change them.
+
+You don't edit the service's file, because `capsid install` writes it each time it runs, also in an upgrade.
+Instead, you run `capsid install` again with every flag the daemon should have.
 
 ## Before you start
 
 You need root on a host that was set up with [`capsid install`](/docs/installation).
 
-If `capsid cluster up` set up the host, change the [cluster file](/docs/reference/cluster-file) instead and run `capsid cluster up` again.
+If you set up several hosts from a file with `capsid cluster up`, change that [cluster file](/docs/reference/cluster-file) instead and run `capsid cluster up` again.
 It replaces flags that you set on the host.
 
 Labels and taints aren't flags: [`capsid cluster label`](/docs/reference/cli/clusters#capsid-cluster-label) and [`capsid cluster taint`](/docs/reference/cli/clusters#capsid-cluster-taint) change them, and nothing restarts.
@@ -26,7 +28,9 @@ systemctl cat capsid | grep ExecStart
 ExecStart="/opt/capsid/current/bin/capsid" "daemon" "--guest-assets" "/opt/capsid/current/guest/builder.json" "--seal-file" "/etc/capsid/seal.key" "--edge" "0.0.0.0:443"
 ```
 
-On a worker of a cluster, the service is `capsid-worker`, and the command after `capsid` is `worker`.
+This daemon is an **edge**, which accepts requests for websites on port 443, because it has `--edge`.
+
+On a worker of a cluster, which is a host that joined another one, the service is `capsid-worker`, and the command after `capsid` is `worker`.
 
 `capsid install` always writes `--guest-assets`, and `--state-dir` on a worker.
 On a controller it writes `--seal-file`, unless you use [`--no-seal-file`](/docs/guides/unlock-with-key-shares#remove-the-seal-file).
@@ -45,7 +49,7 @@ Capsid VERSION runs as capsid.service
 ```
 
 A flag that you leave out is removed from the service.
-Without `--edge 0.0.0.0:443` in this command, the host would stop serving routes.
+Without `--edge 0.0.0.0:443` in this command, the host would stop serving its websites.
 
 `capsid install` restarts the daemon if the flags changed.
 Sandboxes keep running during the restart, while the API and an edge on this host don't answer.
@@ -100,4 +104,4 @@ sudo capsid install --edge 0.0.0.0:443
 
 - [Every flag of `capsid install`, the daemon, and a worker](/docs/reference/cli/host)
 - [Add gVisor or Docker to a host](/docs/guides/add-a-runtime)
-- [Serve routes over HTTPS](/docs/guides/serve-routes-over-https)
+- [Serve a web service over HTTPS with Let's Encrypt](/docs/guides/serve-routes-over-https)

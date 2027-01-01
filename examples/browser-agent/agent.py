@@ -1,8 +1,8 @@
 """Give the browser of this sandbox a task, and post what came out.
 
 browser-use drives the Chromium beside it. A JSON Schema of an object says which
-fields the answer has; without one it is text. The model is called through the
-sandbox's `model` broker route, so its key never comes in here.
+fields the answer has; without one it is text. Capsid adds the key of the model's
+API to each request outside the sandbox, so it never comes in here.
 
     python agent.py TASK [SCHEMA]
 """
@@ -15,7 +15,6 @@ import sys
 from browser_use import Agent, Browser
 from pydantic_ai import StructuredDict
 from pydantic_ai.models.anthropic import AnthropicModel
-from pydantic_ai.providers.anthropic import AnthropicProvider
 
 import capsidpy
 
@@ -23,16 +22,10 @@ MODEL = os.environ.get("MODEL", "claude-opus-5-6")
 MAX_STEPS = 40
 
 
-def model():
-    # The broker puts the real key in place of this one.
-    provider = AnthropicProvider(api_key="brokered", base_url=capsidpy.broker("model"))
-    return AnthropicModel(MODEL, provider=provider)
-
-
 async def browse(task, schema):
     agent = Agent(
         task,
-        llm=model(),
+        llm=AnthropicModel(MODEL),
         browser=Browser(cdp_url="http://127.0.0.1:9222"),
         output_model_schema=StructuredDict(schema) if schema else None,
         judge=False,

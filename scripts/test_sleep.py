@@ -292,7 +292,7 @@ def main():
         report.defer(session.remove_everything)
         session.start()
         # A cluster has no worker yet that says what it runs.
-        session.command("pull", "--runtime", args.runtime, args.image, timeout=900)
+        session.command("pull", args.image, timeout=900)
         if args.cluster:
             cluster(report, session, args.image)
             report.succeed()

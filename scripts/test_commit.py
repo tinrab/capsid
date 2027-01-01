@@ -7,8 +7,11 @@ sandbox keeps running. A sandbox of the committed image sees the same files,
 runs the source's command by default, and has the base image's environment
 without the values the source got at launch. A second commit stacks on the
 first. The committed image exports as an OCI layout that imports again, and
-pushes to a registry it pulls back from.
+pushes to a registry it pulls back from. `capsid image build-steps` commits what
+each script of a file did, and starts after the last one that it did before.
 """
+
+import json
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
@@ -26,6 +29,13 @@ CHANGES = (
     " && rm /state/hard-copy"
     " && rm -r /state/opaque && mkdir /state/opaque && echo fresh > /state/opaque/only"
 )
+
+STEP = """[[steps]]
+run = '''{run}'''
+egress = "none"
+memory_mib = 128
+writable_mib = 64
+"""
 
 
 def main():
@@ -70,9 +80,8 @@ def main():
         shell("source", CHANGES)
         attempt = session.inspect("source")["attempt"]
 
-        committed = session.json("commit", "source", "snap", timeout=900)
-        assert committed["state"]["kind"] == "ready", committed
-        assert "snap" in {entry["name"] for entry in session.json("image", "ls")}
+        committed = session.json("commit", "source", "snap")
+        assert (committed["name"], committed["number"]) == ("snap", 1), committed
         # The source carries on in the same attempt.
         source = session.inspect("source")
         assert source["observed"]["kind"] == "running", source["observed"]
@@ -97,20 +106,28 @@ def main():
         report.check("the image runs the source's command with the base environment")
 
         shell("copy", "echo again > /app/second.txt && rm /app/new-symlink")
-        session.json("commit", "copy", "snap:2", timeout=900)
-        idle("stacked", "snap:2")
+        stacked = session.json("commit", "copy", "snap")
+        assert stacked["number"] == 2, stacked
+        idle("stacked", "snap")
         assert shell("stacked", "cat /app/new.txt /app/second.txt") == (
             "changed\nagain\n"
         )
         shell("stacked", "test ! -e /app/new-symlink")
         report.check("a commit of a committed image stacks another layer")
 
+        session.refused("image", "rm", "snap@1", "--yes", contains="copy")
+        assert session.json("image", "rollback", "snap")["image"] == committed["image"]
+        idle("back", "snap")
+        shell("back", "test ! -e /app/second.txt")
+        history = session.json("image", "history", "snap")
+        assert [each["number"] for each in history["versions"]] == [2, 1], history
+        report.check("a name goes back to its earlier version, which nobody can remove")
+
         archive = report.root / "snap.tar"
-        digest = session.command("image", "export", "snap", archive).strip()
-        assert digest.startswith("sha256:") and archive.stat().st_size > 0, digest
+        session.command("image", "export", "snap", archive)
         reimported = session.json("image", "import", archive, "--name", "reimported")
-        assert reimported["state"]["kind"] == "ready", reimported
-        report.check("an export is an OCI layout that imports again")
+        assert reimported["image"] == committed["image"], reimported
+        report.check("an export imports again as the same image")
 
         target = f"{registry.authority}/test/app:committed"
         receipt = session.json("image", "push", "snap", target)
@@ -121,6 +138,53 @@ def main():
             "a pushed image pulls back with its changes",
             shell("pulled", "cat /app/new.txt") == "changed\n",
         )
+
+        def build(*scripts, options=(), expected=0):
+            steps = report.root / "steps.toml"
+            steps.write_text("".join(STEP.format(run=run) for run in scripts))
+            built = session.execute(
+                "--json", "image", "build-steps", "--base", "hello", "--steps", steps,
+                *options, expected=expected,
+            )  # fmt: skip
+            return json.loads(built.stderr if expected else built.stdout)
+
+        def sandboxes():
+            names = [each["spec"]["name"] for each in session.json("ps")]
+            return [name for name in names if name.startswith("step-")]
+
+        random = "cat /proc/sys/kernel/random/uuid > /app/random"
+        first = build(random)
+        assert (first["built"], first["kept"]) == (1, 0), first
+        assert build(random) == {"image": first["image"], "built": 0, "kept": 1}
+        failed = build(random, "echo half > /app/half; exit 3", expected=2)
+        assert "step 2 of" in json.dumps(failed), failed
+        session.wait(lambda: not sandboxes(), 60)
+        second = build(random, "echo done > /app/done")
+        assert (second["built"], second["kept"]) == (1, 1), second
+        idle("built", second["image"])
+        shell(
+            "built", "test -s /app/random && test -f /app/done && test ! -e /app/half"
+        )
+        report.check("a build of steps goes on after the last step that it has")
+
+        kept = build(
+            random,
+            "echo half > /app/half; exit 3",
+            options=["--keep-failed"],
+            expected=2,
+        )
+        report["kept"] = kept
+        [step] = sandboxes()
+        assert shell(step, "cat /app/half") == "half\n"
+        session.command("rm", "--force", step)
+        report.check("the sandbox of a failed step can stay to look around in")
+
+        again = build(random, options=["--refresh"])
+        assert again["built"] == 1 and again["image"] != first["image"], again
+        listed = {each["name"] for each in session.json("image", "ls")["images"]}
+        assert listed == {"hello", "snap", "reimported", target}, listed
+        session.refused("run", "-d", f"sha256:{'0' * 64}", contains="has no image")
+        report.check("steps run again when asked, and have no names")
         report.succeed()
 
 

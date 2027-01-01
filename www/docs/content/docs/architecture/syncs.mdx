@@ -1,0 +1,97 @@
+---
+title: What a sync promises
+description: Where written data is at each moment, what survives a crash of a program, its sandbox, or its host, and what to do when a sync fails.
+---
+
+Once `fsync` returns without an error, the data is on the host's disk.
+It survives a crash of the program, of its sandbox, and of the host, as far as the host's filesystem and its drive keep that promise themselves.
+This is true for volumes and for a sandbox's own disk, in every runtime.
+
+Data that wasn't synced can be lost as soon as more than the program ends.
+
+## From the program to the drive
+
+In a VM, a write passes four layers:
+
+1. The guest's kernel keeps the data in memory.
+   It writes it to the disk after about 30 seconds, or when a program syncs it.
+   The names and sizes of files follow after 5 seconds, when ext4 writes its journal.
+2. dm-crypt encrypts what goes to a volume.
+   A sandbox's own disk isn't encrypted.
+3. Firecracker writes it to the disk's file on the host, which puts it in the memory of the host's kernel.
+4. The host's kernel writes it to the drive.
+
+A sync goes all the way.
+The guest's kernel writes what it has and then sends the disk a flush.
+Firecracker syncs the file on the host and answers the flush once that is done, and only then does `fsync` return.
+
+Under gVisor, the sandbox's kernel calls `fsync` on the host's side.
+A volume is a file there too, which the host mounts through a loop device, and Linux passes the flush on to that file.
+With `docker` and `host`, the program uses the host's kernel, with nothing between them.
+
+`O_DIRECT` goes past the memory of the guest and not past that of the host, so it needs `fdatasync` as well.
+`fstrim` has no effect on a volume, which keeps its full size on the host.
+
+## What survives
+
+| What happens                                      | What was synced                                                      | The rest                                         |
+| ------------------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------ |
+| The program crashes or is killed                  | Kept                                                                 | Kept, since the kernel has it                    |
+| The sandbox ends in order, as after `capsid stop` | Kept                                                                 | Kept, since the guest agent syncs every disk     |
+| The VM is killed, as by `capsid fault kill`       | Kept                                                                 | Lost if the guest's kernel hadn't written it     |
+| The host loses power                              | Kept                                                                 | Lost if one of the two kernels hadn't written it |
+| The host is lost for good                         | Lost, up to a volume's last [backup](/docs/concepts/storage#backups) | Lost                                             |
+
+A power cut can also leave the parts of one write in any combination, because no layer writes more than a block at once.
+Databases detect that with a checksum for each record or page.
+
+A new file has a name, and that name is data of its directory.
+Sync the directory too after you create, rename, or delete a file.
+ext4 writes the names of all files whenever a program syncs any of them, so a missing sync of a directory shows only now and then.
+
+## When a sync fails
+
+A program should exit when a read, a write, or a sync of its data fails with an I/O error, and start again.
+
+Trying the sync again isn't safe.
+Linux reports a failed write once, and may then take the data in memory for written.
+The second `fsync` returns without an error, and the data is on no disk.
+[PostgreSQL](https://wiki.postgresql.org/wiki/Fsync_Errors) stops at the first failed sync for this reason.
+
+With a restart policy, the sandbox starts again, and reads what is on the disk.
+Then the program continues from what it knows to be complete:
+
+- with a [ledger](/docs/concepts/ledgers), from its own state up to the last index that it stored with it, or from the ledger's snapshot;
+- with other replicas, from their copies;
+- alone, from its own log, up to the first record whose checksum is wrong.
+
+If the failed write belonged to the filesystem itself, ext4 takes no more writes until the sandbox starts again, and each one fails with `Read-only file system`.
+It also does that when it finds a volume's own data damaged.
+
+A full disk is another error, `No space left on device`, and exiting doesn't help.
+Write new files beside the old ones and delete those last, so a write that fails leaves everything in place.
+Many databases keep a file that they can delete to have room for a cleanup.
+
+The host's disk can't fill up under a volume, because the volume has its full size from the start.
+
+## See it happen
+
+Four [faults](/docs/reference/faults#disks) do this to a VM on purpose, and [`capsid check`](/docs/reference/check) uses them while it tests a database:
+
+- `lose-writes` keeps everything off the disks that no program synced, and then kills the VM.
+  It finds a program that answers before its sync, as [one of the example databases](/docs/guides/build-a-quorum-key-value-store#when-the-power-fails) must not.
+- `disk-fail` fails every read and write of a volume.
+- `disk-full` takes its free space.
+- `disk-slow` lets it do only so many requests a second.
+
+No fault shows what a power cut of the host does.
+A killed VM keeps what Firecracker had written to the host's memory, also without a flush.
+A program that leaves out the flush, for example because it uses `O_DIRECT` alone, passes all four and can still lose data.
+
+## Where the code is
+
+| Crate               | What it holds                                                                           |
+| ------------------- | --------------------------------------------------------------------------------------- |
+| `capsid-runtime`    | The drives of a VM with their cache, and the mounts of gVisor in `gvisor::launcher`     |
+| `capsid-agent`      | The mounts of volumes in `volumes`, and what the faults do to them in `volumes::faults` |
+| `capsid-supervisor` | The start and the end of each fault, in `monitor`                                       |

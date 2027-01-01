@@ -55,6 +55,7 @@ from capsidpy.options import (
     ServiceOptions,
     Serving,
     _deployed_name,
+    _egress,
     _gpu,
     _known,
 )
@@ -71,6 +72,7 @@ class App:
         labels: Mapping[str, str] | None = None,
         calls: Iterable[Function] = (),
         durables: Iterable[str] = (),
+        keep_failed: bool = False,
         cli: Cli | None = None,
     ) -> None:
         """Its sandboxes run only on workers that carry `labels`.
@@ -78,12 +80,16 @@ class App:
         They may call every function of the app, and of other apps those in `calls`;
         and the keys of the app's durable classes, and of the classes named in
         `durables`, such as a script's.
+
+        With `keep_failed`, the sandbox of an image's step that failed stays for
+        an hour, and the error names it.
         """
         self.name = name
         self.image = image
         self.labels = dict(labels or {})
         self.calls = tuple(calls)
         self.other_durables = tuple(durables)
+        self.keep_failed = keep_failed
         self.functions: dict[str, Function | Class] = {}
         self.endpoints: dict[str, Endpoint] = {}
         self.durables: dict[str, DurableClass] = {}
@@ -92,7 +98,7 @@ class App:
         self._ready = False
         # What the names of a temporary app end in.
         self._run: str | None = None
-        # What each image is called once it is built for a runtime.
+        # What each image is once it is built for a runtime.
         self._images: dict[tuple[Image, str], str] = {}
         self._usual_runtime = "firecracker"
 
@@ -115,7 +121,8 @@ class App:
         """Declare a remote function.
 
         Its sandboxes have 1 of `cpus`, 512 for `memory_mib`, 2048 for
-        `writable_mib`, and no `egress`, unless you say otherwise. `image`
+        `writable_mib`, and no `egress`, unless you say otherwise.
+        `allow_hosts` and `secret_hosts` are those of `Sandbox.create`. `image`
         replaces the app's image. `secrets` maps environment names to
         secrets of the project, by name (`NAME`, or `NAME@REVISION` to keep one
         revision). `datasets` maps directories of the sandbox to datasets.
@@ -476,7 +483,9 @@ class App:
             only_gvisor = "gvisor" in runtimes and "firecracker" not in runtimes
             self._usual_runtime = "gvisor" if only_gvisor else "firecracker"
         for image, runtime in dict.fromkeys(self._source(item) for item in declared):
-            self._images[image, runtime] = build(image, runtime, self.cli)
+            self._images[image, runtime] = build(
+                image, runtime, self.cli, self.keep_failed
+            )
 
     def _source(self, declared) -> tuple[Image, str]:
         """The image of its sandboxes, and the runtime that it is built for."""
@@ -525,7 +534,7 @@ class App:
             "bundles": [{"bundle": self._code, "target": CODE}],
             "functions": sorted(callable_names),
             "durables": durables,
-            "egress": options.egress,
+            "egress": _egress(options),
             "runtime": source[1],
             "resources": {
                 "vcpus": options.cpus,

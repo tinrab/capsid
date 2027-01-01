@@ -1,0 +1,81 @@
+use std::result;
+
+use capsid_core::testing::Result;
+use capsid_model::{
+    ChildBudget, Instance, InstanceSpec, Name, RequestId, Runtime,
+    ledger::{Access, Binding},
+    workload::{AcquisitionState, Spec, Workload},
+};
+use serde_json::json;
+
+use crate::{
+    ControllerStore,
+    testing::{new_instance, spec, valid_name},
+};
+
+pub fn parent(
+    store: &mut ControllerStore,
+    children: Option<ChildBudget>,
+) -> capsid_database::Result<Instance> {
+    parent_on(store, children, Runtime::Firecracker)
+}
+
+pub fn parent_on(
+    store: &mut ControllerStore,
+    children: Option<ChildBudget>,
+    runtime: Runtime,
+) -> capsid_database::Result<Instance> {
+    let spec = InstanceSpec {
+        runtime,
+        ledgers: vec![Binding::new(valid_name("results"), Access::Read)],
+        children,
+        argv: vec!["/app/run".to_owned()],
+        ..spec("coordinator")
+    };
+    Ok(store
+        .create_instance(new_instance(RequestId::new(), spec))?
+        .instance)
+}
+
+pub fn budget() -> ChildBudget {
+    ChildBudget {
+        max: 2,
+        vcpus: 2,
+        memory_mib: 1024,
+        images: vec!["crawler:1".into()],
+    }
+}
+
+pub fn child(name: &str) -> result::Result<Spec, serde_json::Error> {
+    serde_json::from_value(json!({
+        "name": name, "kind": "job", "image": "crawler:1", "egress": "none",
+        "resources": {"vcpus": 1, "memory_mib": 256, "writable_mib": 64},
+    }))
+}
+
+pub fn bind(
+    store: &mut ControllerStore,
+    child: &Workload,
+    children: Option<ChildBudget>,
+) -> Result<Instance> {
+    let revision = store.find_workload_revision(child.revision)?;
+    let request = child.replicas[0].run_request;
+    let mut run = revision.spec.run(revision.id);
+    run.name = Name::workload_run(request.as_uuid());
+    let mut resolved: InstanceSpec = serde_json::from_value(json!({
+        "name": run.name, "image": format!("sha256:{}", "a".repeat(64)), "argv": ["/bin/true"], "environment": {},
+        "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32},
+    }))?;
+    resolved.children = children;
+    let source = store.request_revision_source(revision.id)?;
+    store.observe_revision_source(
+        &source,
+        AcquisitionState::Ready {
+            resolved: Box::new(resolved.clone()),
+        },
+    )?;
+    let created = store
+        .create_instance(new_instance(request, resolved).run(run))?
+        .instance;
+    Ok(store.find_instance(created.id)?)
+}

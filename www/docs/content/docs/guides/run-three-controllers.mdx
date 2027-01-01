@@ -1,11 +1,15 @@
 ---
-title: Run three controllers
-description: Add two controllers to a Capsid cluster, so that it keeps working when one of them fails, and replace one that's gone.
+title: Run three controllers for high availability
+description: Make a Capsid cluster's control plane highly available with three controllers, test that it survives the loss of one, and replace one that's gone.
 ---
 
-In this guide, you add two controllers to a cluster that has one.
-With one, nobody can deploy or restart anything while it's down.
-With three, the other two choose another leader within seconds.
+A **controller** keeps the records of a Capsid [cluster](/docs/concepts/clusters) and decides what runs on which host.
+With one controller, what runs keeps running while it's down, but nobody can deploy or restart anything.
+In this guide, you add two more.
+The three keep the same records, and one of them, the **leader**, makes the changes.
+When it fails, the other two choose another leader within seconds.
+
+It takes three and not two, because a majority has to agree on each change: with two, the loss of either stops the cluster.
 
 You do each step by hand.
 [`capsid cluster up`](/docs/guides/set-up-a-cluster) does the same over SSH if you name three controllers in its file.
@@ -37,7 +41,7 @@ The endpoint must be the one that the cluster already has.
 
 Do this for `10.0.0.12`, and when it's done, for `10.0.0.13`.
 
-All controllers need the same seal file.
+All controllers need the same [seal file](/docs/concepts/secrets-and-identity#the-keyring), the key that opens the secrets they all store.
 On the host that joins, make the directory for it:
 
 ```sh
@@ -75,8 +79,8 @@ sudo capsid cluster controllers
 ```
 
 ```txt
-MEMBER  ROLE    TERM  LEADER  VOTERS  LEARNERS  LOG   APPLIED  SNAPSHOT
-1       leader  2     1       1,2,3   -         1136  1136     898
+MEMBER  ROLE    TERM  LEADER  VOTERS  LEARNERS  LOG   APPLIED  SNAPSHOT  RESTORE
+1       leader  2     1       1,2,3   -         1136  1136     898       -
 ```
 
 One of them is the leader, which makes all changes.
@@ -113,15 +117,15 @@ sudo capsid cluster controllers
 ```
 
 ```txt
-MEMBER  ROLE    TERM  LEADER  VOTERS  LEARNERS  LOG   APPLIED  SNAPSHOT
-2       leader  3     2       1,2,3   -         1169  1169     898
+MEMBER  ROLE    TERM  LEADER  VOTERS  LEARNERS  LOG   APPLIED  SNAPSHOT  RESTORE
+2       leader  3     2       1,2,3   -         1169  1169     898       -
 ```
 
 Instances keep running, and your context reaches the other leader without a change.
 Start the daemon again with `sudo capsid up`, and it follows.
 
-An image that you imported or built has its archive only on the controller that took it.
-If `capsid image push`, `capsid image export`, or `capsid commit` says that the archive is missing, pull or import the image again.
+Every controller copies the images, so new instances of them start as before.
+The leader keeps a pull or an import that runs in memory, so the CLI asks the new leader for it again, and a build continues there.
 
 ## Replace a controller
 
@@ -197,7 +201,7 @@ Then run `sudo capsid cluster forget NODE --yes` on the leader, and do the same 
 
 ## Next
 
-- [Back up the controllers](/docs/guides/back-up-the-controllers), because three copies don't help against a mistake.
-- [Serve routes over HTTPS](/docs/guides/serve-routes-over-https), and [share an IP address between edges](/docs/guides/share-an-address-between-edges), so that the way in also survives the loss of a host.
+- [Back up a cluster and restore it](/docs/guides/back-up-a-cluster), because three copies don't help against a mistake.
+- [Serve a web service over HTTPS with Let's Encrypt](/docs/guides/serve-routes-over-https), and [share an IP address between edges](/docs/guides/share-an-address-between-edges), so that the way in also survives the loss of a host.
   A service that isn't HTTP can use [a proxy](/docs/guides/publish-a-tcp-service-through-a-proxy).
 - [Replication](/docs/architecture/replication) explains how the controllers agree.

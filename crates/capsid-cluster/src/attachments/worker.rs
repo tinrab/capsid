@@ -1,0 +1,856 @@
+use std::{
+    collections::BTreeMap,
+    fs,
+    num::NonZeroU16,
+    os::unix::net::UnixStream,
+    path::PathBuf,
+    thread,
+    time::{Duration, Instant},
+};
+
+use capsid_attachment::{
+    self as attachment, AttachmentPoll, Destination, Failure, LOG_WAIT_TIMEOUT,
+    MAX_DATA_STREAMS_PER_NODE, Operation, Target, Ticket, direct::Handshake, ledger,
+};
+use capsid_attempt::{Snapshot, SupervisorConfig};
+use capsid_cluster_protocol::{ATTACHMENT_PROTOCOL, Claim, Route};
+use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, diagnostic::Repeated, len_u64};
+use capsid_durable_storage::{Shards, Turn};
+use capsid_error::{Error, Result};
+use capsid_guest_gateway::Streams;
+use capsid_host::{
+    StateRoot,
+    net::{self, write_frame},
+};
+use capsid_ledger_storage::Ledgers;
+use capsid_membership::{MemberLink, load_membership};
+use capsid_model::{
+    AttemptId, CallId, DesiredState, Instance, NodeId, ObservedState, ProjectId, RequestId,
+    ShardId, TicketId, Validate,
+    cluster::{Role, WorkerSession},
+    logs::RetainedLog,
+    management as remote,
+    time::UnixMillis,
+};
+use capsid_protocol::{
+    GuestResult, MAX_RESULT_CHUNK, copy,
+    forwarding::{self, GUEST_TIMEOUT},
+    ports, reason, session,
+};
+use capsid_runtime::Channel;
+use capsid_worker::management::transfer;
+use capsid_worker_journal::WorkerJournal;
+use capsid_workspace_host::{data, storage};
+use serde::Serialize;
+use tokio::{
+    io::{self, AsyncWriteExt},
+    net::UnixStream as TokioUnixStream,
+    task::{self, JoinSet},
+    time,
+};
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    attachments::direct_worker,
+    enrolled::ManagementHandle,
+    offsite,
+    polling::{SessionPoller, SessionWork},
+};
+
+// How long the loop waits after an error.
+const RETRY_INTERVAL: Duration = Duration::from_millis(500);
+
+// How often a read that waits looks at the log.
+const LOG_INTERVAL: Duration = Duration::from_millis(50);
+
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+
+// What a worker serves attachments from besides its attempts.
+#[derive(Clone)]
+pub(crate) struct Handles {
+    pub streams: Streams,
+
+    pub shards: Shards,
+
+    pub ledgers: Ledgers,
+}
+
+pub(crate) struct Attachments {
+    poller: SessionPoller<WorkerSession>,
+
+    link: MemberLink,
+
+    handles: Handles,
+}
+
+impl Attachments {
+    pub(crate) fn start(
+        root: StateRoot,
+        link: MemberLink,
+        management: ManagementHandle,
+        handles: Handles,
+    ) -> Self {
+        let work = Tickets {
+            root,
+            link: link.clone(),
+            management,
+            handles: handles.clone(),
+            channels: JoinSet::new(),
+            active: BTreeMap::new(),
+            poll_error: Repeated::default(),
+        };
+        Self {
+            poller: SessionPoller::start("worker attachment poll", work),
+            link,
+            handles,
+        }
+    }
+
+    pub(crate) fn direct(&self, management: ManagementHandle) -> direct_worker::Context {
+        direct_worker::Context {
+            current: self.poller.subscribe(),
+            management,
+            link: self.link.clone(),
+            handles: self.handles.clone(),
+        }
+    }
+
+    pub(crate) fn update(&self, session: Option<WorkerSession>) {
+        self.poller.update(session);
+    }
+
+    pub(crate) fn check(&self) -> Result<()> {
+        self.poller.check()
+    }
+
+    pub(crate) async fn shutdown(self) -> Result<()> {
+        self.poller.shutdown().await
+    }
+}
+
+struct Tickets {
+    root: StateRoot,
+
+    link: MemberLink,
+
+    management: ManagementHandle,
+
+    handles: Handles,
+
+    channels: JoinSet<TicketId>,
+
+    // Ticket identifiers in flight, mapped to whether each one moves data.
+    active: BTreeMap<TicketId, bool>,
+
+    poll_error: Repeated,
+}
+
+impl Tickets {
+    fn report(&mut self, result: &Result<Vec<Ticket>>) {
+        let failure = result.as_ref().err().map(reason::of);
+        self.poll_error.update("worker attachment poll", failure);
+    }
+
+    fn serve(&mut self, session: WorkerSession, ticket: Ticket) {
+        let data = ticket.operation.is_data();
+        let limit = if data {
+            MAX_DATA_STREAMS_PER_NODE
+        } else {
+            attachment::MAX_STREAMS_PER_NODE
+        };
+        if self.active.values().filter(|value| **value == data).count() >= limit
+            || self.active.insert(ticket.id, data).is_some()
+        {
+            return;
+        }
+
+        let root = self.root.clone();
+        let link = self.link.clone();
+        let (management, handles) = (self.management.clone(), self.handles.clone());
+        self.channels.spawn(async move {
+            let id = ticket.id;
+            if let Err(error) = serve(&root, &link, session, ticket, management, handles).await {
+                diagnostic::error!("worker attachment {id}: {}", error.report());
+            }
+            id
+        });
+    }
+}
+
+impl SessionWork<WorkerSession> for Tickets {
+    async fn poll(&mut self, session: WorkerSession) {
+        while let Some(result) = self.channels.try_join_next() {
+            if let Ok(id) = result {
+                self.active.remove(&id);
+            }
+        }
+
+        let result = self.link.call(&AttachmentPoll { session }).await;
+        self.report(&result);
+        match result {
+            Ok(tickets) => {
+                for ticket in tickets {
+                    self.serve(session, ticket);
+                }
+            }
+            Err(_) => time::sleep(RETRY_INTERVAL).await,
+        }
+    }
+
+    async fn reset(&mut self) {
+        self.channels.shutdown().await;
+        self.active.clear();
+    }
+}
+
+pub(crate) enum Prepared {
+    Tcp(UnixStream),
+    Managed {
+        request: copy::Request,
+        id: AttemptId,
+        staging: PathBuf,
+    },
+    WorkspaceData(UnixStream),
+    Result(Vec<u8>),
+    Stream {
+        key: (AttemptId, CallId),
+        offset: u64,
+        wait: Duration,
+    },
+    Guest(UnixStream),
+    // The operator's calls count as this worker's own.
+    Ledger {
+        project: ProjectId,
+        from: NodeId,
+        shard: ShardId,
+    },
+    Offsite,
+}
+
+fn ended(root: &StateRoot, attempt: AttemptId) -> Result<bool> {
+    let snapshot = Snapshot::load(root, attempt)?;
+    Ok(snapshot.is_some_and(|snapshot| {
+        snapshot.observed.ended()
+            || matches!(
+                snapshot.observed,
+                ObservedState::Unknown { .. } | ObservedState::Removed
+            )
+    }))
+}
+
+fn validate_workspace_action(action: &capsid_protocol::GuestAction) -> Result<()> {
+    if !matches!(
+        action,
+        capsid_protocol::GuestAction::Capabilities
+            | capsid_protocol::GuestAction::WorkspaceMount { .. }
+            | capsid_protocol::GuestAction::WorkspaceMountStatus { .. }
+            | capsid_protocol::GuestAction::WorkspaceUnmount { .. }
+    ) {
+        return Err(Error::denied(
+            "workspace client channel rejects unrelated guest operations",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn prepare(
+    root: &StateRoot,
+    session: WorkerSession,
+    ticket: &Ticket,
+) -> Result<Prepared> {
+    if let Operation::WorkspaceClient { action, .. } = &ticket.operation {
+        validate_workspace_action(action)?;
+    }
+
+    let journal = WorkerJournal::open(&root.worker_db())?;
+    let node = ticket.target.node();
+    if journal.node_id()? != node || node != session.node {
+        return Err(Error::denied("attachment belongs to another node"));
+    }
+
+    let target = match (&ticket.target, &ticket.operation) {
+        (Destination::Worker { project, node }, Operation::Ledger { shard }) => {
+            return Ok(Prepared::Ledger {
+                project: *project,
+                from: *node,
+                shard: *shard,
+            });
+        }
+        (Destination::Worker { .. }, Operation::Offsite) => return Ok(Prepared::Offsite),
+        (Destination::Attempt(target), operation)
+            if !matches!(operation, Operation::Ledger { .. } | Operation::Offsite) =>
+        {
+            target
+        }
+        _ => {
+            return Err(Error::denied(
+                "the attachment's operation does not fit its destination",
+            ));
+        }
+    };
+    let instance = journal.find_execution_instance(target.instance)?;
+    if let Operation::ManagedCopy { request_id, action } = &ticket.operation {
+        return prepare_managed(root, &journal, &instance, target, *request_id, action);
+    }
+
+    if !journal
+        .list_execution_attempts(instance.id)?
+        .iter()
+        .any(|a| a.id == target.attempt)
+    {
+        return Err(Error::denied(
+            "attachment attempt is not in accepted worker intent",
+        ));
+    }
+
+    let directory = root.attempt(target.attempt);
+    if let Operation::Logs {
+        offset,
+        stream,
+        wait_ms,
+    } = ticket.operation
+    {
+        let deadline = Instant::now() + Duration::from_millis(wait_ms).min(LOG_WAIT_TIMEOUT);
+        loop {
+            // Read before the log, so an attempt that ends has all its output.
+            let ended = ended(root, target.attempt)?;
+            // An attempt that has not started its application has no output yet.
+            let log = capsid_host::read_json_optional::<RetainedLog>(
+                &directory.join(stream.file_name()),
+            )?
+            .unwrap_or_default();
+            log.validate()?;
+            if log.end > offset || ended || Instant::now() >= deadline {
+                return framed(&log.chunk(offset));
+            }
+
+            thread::sleep(LOG_INTERVAL);
+        }
+    }
+
+    if let Operation::Result { offset } = ticket.operation {
+        return framed(&match fs::read(directory.result()).ignore_not_found()? {
+            Some(result) => GuestResult::result_chunk(&result, offset),
+            None => GuestResult::NoResult,
+        });
+    }
+
+    if let Operation::Stream {
+        call,
+        offset,
+        wait_ms,
+    } = ticket.operation
+    {
+        return Ok(Prepared::Stream {
+            key: (target.attempt, call),
+            offset,
+            wait: Duration::from_millis(wait_ms).min(LOG_WAIT_TIMEOUT),
+        });
+    }
+
+    if instance.attempt != target.attempt || instance.desired != DesiredState::Running {
+        return Err(Error::denied(
+            "attachment attempt is no longer current and running",
+        ));
+    }
+
+    let not_live = || Error::busy("attachment VM supervisor is not live");
+    let snapshot = Snapshot::load(root, target.attempt)?.ok_or_else(not_live)?;
+    if !snapshot.supervisor.is_live(&capsid_host::boot_id()?)? {
+        return Err(not_live());
+    }
+
+    let config = SupervisorConfig::load(root, target.attempt)?;
+    let running = Running {
+        root,
+        ticket,
+        target,
+        instance: &instance,
+        snapshot: &snapshot,
+        config: &config,
+        socket: Channel::of(root, &config.launch()),
+    };
+    running.prepare()
+}
+
+fn prepare_managed(
+    root: &StateRoot,
+    journal: &WorkerJournal,
+    instance: &Instance,
+    target: &Target,
+    request_id: RequestId,
+    action: &copy::Action,
+) -> Result<Prepared> {
+    action.validate()?;
+    let intent = journal
+        .get_management_intent(target.attempt)?
+        .ok_or_else(|| Error::denied("management attachment has no accepted grant"))?;
+    if intent.instance != instance.id
+        || intent.request_id != request_id
+        || intent.action_digest != remote::action_digest(action)?
+        || !intent.open_at(UnixMillis::now())
+    {
+        return Err(Error::denied(
+            "management attachment differs from its accepted action",
+        ));
+    }
+    Ok(Prepared::Managed {
+        request: copy::Request {
+            version: capsid_protocol::VERSION,
+            attempt_id: intent.id,
+            request_id,
+            action: action.clone(),
+        },
+        id: intent.id,
+        staging: root.management_attempt(intent.id),
+    })
+}
+
+struct Running<'a> {
+    root: &'a StateRoot,
+
+    ticket: &'a Ticket,
+
+    target: &'a Target,
+
+    instance: &'a Instance,
+
+    snapshot: &'a Snapshot,
+
+    config: &'a SupervisorConfig,
+
+    socket: Channel,
+}
+
+impl Running<'_> {
+    fn prepare(&self) -> Result<Prepared> {
+        let attempt = self.target.attempt;
+        match &self.ticket.operation {
+            Operation::WorkspaceClient { request_id, action } => {
+                let (channel, _) = storage::execution_endpoint(self.root, self.instance)?;
+                framed(&channel.request(attempt, request_id, action.clone())?)
+            }
+            Operation::WorkspaceData {
+                attachment,
+                id,
+                grant,
+            } => {
+                if grant.storage_attempt != attempt
+                    || grant.attachment != *attachment
+                    || grant.id != *id
+                {
+                    return Err(Error::denied("workspace data ticket changed authority"));
+                }
+
+                let channel = storage::endpoint(self.root, self.instance)?;
+                Ok(Prepared::WorkspaceData(data::admit(&channel, grant)?))
+            }
+            Operation::WorkspaceStorage { request } => {
+                if request.storage_attempt != attempt {
+                    return Err(Error::denied(
+                        "workspace RPC differs from the authorized storage execution",
+                    ));
+                }
+
+                let channel = storage::endpoint(self.root, self.instance)?;
+                framed(&storage::exchange(&channel, request)?)
+            }
+            Operation::Tcp { port } => self.tcp(*port),
+            Operation::Copy { request_id, action } => {
+                action.validate()?;
+                let mut wire = self.socket.open(ports::COPY, GUEST_TIMEOUT)?;
+                capsid_protocol::write_frame(
+                    &mut wire,
+                    &copy::Request {
+                        version: capsid_protocol::VERSION,
+                        attempt_id: attempt,
+                        request_id: *request_id,
+                        action: action.clone(),
+                    },
+                )?;
+                Ok(Prepared::Guest(wire.detach()?))
+            }
+            Operation::Control { request_id, action } => {
+                if !matches!(
+                    action,
+                    capsid_protocol::GuestAction::Exec { .. }
+                        | capsid_protocol::GuestAction::ExecRead { .. }
+                        | capsid_protocol::GuestAction::ExecSignal { .. }
+                ) {
+                    return Err(Error::denied(
+                        "guest action is not an authorized attachment operation",
+                    ));
+                }
+
+                framed(&self.socket.request_patiently(attempt, request_id, action)?)
+            }
+            Operation::Attach { exec_id, offset } => {
+                let mut wire = self.socket.open(ports::SESSION, GUEST_TIMEOUT)?;
+                capsid_protocol::write_frame(
+                    &mut wire,
+                    &session::Attach {
+                        version: capsid_protocol::VERSION,
+                        attempt_id: attempt,
+                        exec_id: exec_id.clone(),
+                        offset: *offset,
+                    },
+                )?;
+                // The controller consumes the guest's first event before upgrading the public API.
+                Ok(Prepared::Guest(wire.detach()?))
+            }
+            Operation::ManagedCopy { .. }
+            | Operation::Logs { .. }
+            | Operation::Result { .. }
+            | Operation::Stream { .. }
+            | Operation::Ledger { .. }
+            | Operation::Offsite => Err(Error::internal(
+                "attachment operation reached application execution",
+            )),
+        }
+    }
+
+    fn tcp(&self, port: NonZeroU16) -> Result<Prepared> {
+        let attempt = self.target.attempt;
+        let instance = self.instance;
+        if !self
+            .snapshot
+            .observed
+            .serves_traffic(instance.spec.process.readiness.is_some())
+            || self.config.instance != instance.id
+            || self.config.attempt != attempt
+        {
+            return Err(Error::denied(
+                "TCP attachment requires the current ready attempt",
+            ));
+        }
+
+        let request = forwarding::Request::attached(attempt, port);
+        Ok(Prepared::Tcp(self.socket.forward(&request)?))
+    }
+}
+
+fn framed(value: &impl Serialize) -> Result<Prepared> {
+    Ok(Prepared::Result(capsid_protocol::encode_frame(value)?))
+}
+
+async fn serve(
+    root: &StateRoot,
+    link: &MemberLink,
+    session: WorkerSession,
+    ticket: Ticket,
+    management: ManagementHandle,
+    handles: Handles,
+) -> Result<()> {
+    // Claim transport capacity before any guest side effect. A ticket that cannot
+    // obtain a stream expires unclaimed, so the controller knows it never started.
+    let member = load_membership(root, Role::Worker)?;
+    let channel = link
+        .upgrade(
+            &member,
+            Route::Attachment,
+            ATTACHMENT_PROTOCOL,
+            &Claim {
+                session,
+                ticket: ticket.id,
+            },
+        )
+        .await?;
+    answer(root, session, ticket, channel, management, &handles).await
+}
+
+// A connection to a durable sandbox's class port counts as its requests,
+// and for a serial class waits for the key's turn, which it holds while it
+// is open.
+async fn enter(shards: &Shards, ticket: &Ticket) -> Result<Option<Turn>> {
+    let (Operation::Tcp { port }, Destination::Attempt(target)) =
+        (&ticket.operation, &ticket.target)
+    else {
+        return Ok(None);
+    };
+    let port = *port;
+    match shards.seat(target.instance) {
+        Some(seat) if seat.port == port => Ok(Some(shards.keys().enter(&seat).await?)),
+        _ => Ok(None),
+    }
+}
+
+pub(crate) async fn answer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
+    root: &StateRoot,
+    session: WorkerSession,
+    ticket: Ticket,
+    mut channel: T,
+    management: ManagementHandle,
+    handles: &Handles,
+) -> Result<()> {
+    let (_turn, prepared) = match enter(&handles.shards, &ticket).await {
+        Ok(turn) => {
+            let directory = root.to_owned();
+            let prepared =
+                task::spawn_blocking(move || prepare(&directory, session, &ticket)).await?;
+            (turn, prepared)
+        }
+        Err(error) => (None, Err(error)),
+    };
+    let failure = prepared.as_ref().err().map(Failure::of);
+    write_frame(&mut channel, &Handshake { failure })
+        .await
+        .map_err(|error| {
+            let error = Error::from(error);
+            Error::failure(error.category(), "sending attachment handshake").with_source(error)
+        })?;
+    match prepared {
+        Ok(prepared) => transfer(root, prepared, channel, management, handles).await,
+        Err(error) => {
+            // Dropping a peer tunnel can discard its buffered final frame.
+            let _ = time::timeout(SHUTDOWN_TIMEOUT, channel.shutdown()).await;
+            Err(error)
+        }
+    }
+}
+
+async fn transfer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
+    root: &StateRoot,
+    prepared: Prepared,
+    mut channel: T,
+    management: ManagementHandle,
+    handles: &Handles,
+) -> Result<()> {
+    match prepared {
+        Prepared::Offsite => offsite::serve(root, &handles.shards, &mut channel).await?,
+        Prepared::Ledger {
+            project,
+            from,
+            shard,
+        } => serve_ledger(&handles.ledgers, project, from, shard, &mut channel).await?,
+        Prepared::WorkspaceData(socket) => {
+            let mut guest = TokioUnixStream::from_std(socket)?;
+            net::relay_until_eof(&mut channel, &mut guest).await?;
+        }
+        Prepared::Tcp(socket) => {
+            let mut guest = TokioUnixStream::from_std(socket)?;
+            net::relay_framed(&mut channel, &mut guest).await?;
+        }
+        Prepared::Managed {
+            request,
+            id,
+            staging,
+        } => managed(request, id, staging, channel, management).await?,
+        Prepared::Result(bytes) => {
+            channel.write_all(&bytes).await?;
+            channel.shutdown().await?;
+        }
+        Prepared::Stream { key, offset, wait } => {
+            let deadline = time::Instant::now() + wait;
+            match handles.streams.read(key, offset, deadline).await {
+                Ok(bytes) => {
+                    let mut offset = offset;
+                    // An empty frame is the last one.
+                    for chunk in bytes.chunks(MAX_RESULT_CHUNK).chain([&[][..]]) {
+                        let frame = GuestResult::Stream {
+                            offset,
+                            bytes: chunk.to_vec(),
+                        };
+                        write_frame(&mut channel, &frame).await?;
+                        offset += len_u64(chunk.len());
+                    }
+                }
+                Err(error) => {
+                    let frame = GuestResult::Error {
+                        category: error.category(),
+                        message: reason::of(&error),
+                    };
+                    write_frame(&mut channel, &frame).await?;
+                }
+            }
+
+            channel.shutdown().await?;
+        }
+        Prepared::Guest(socket) => {
+            let mut guest = TokioUnixStream::from_std(socket)?;
+            net::copy(&mut channel, &mut guest).await?;
+        }
+    }
+    Ok(())
+}
+
+// Serves an operator's call to a ledger's shard that this worker sequences.
+pub(crate) async fn serve_ledger<T: io::AsyncRead + io::AsyncWrite + Unpin>(
+    ledgers: &Ledgers,
+    project: ProjectId,
+    from: NodeId,
+    shard: ShardId,
+    channel: &mut T,
+) -> Result<()> {
+    let (call, bodies) = ledger::read_call(channel).await?;
+    // A worker that has no route yet answers busy from `call`.
+    let answered = if ledgers
+        .project_of(shard)
+        .is_some_and(|owner| owner != project)
+    {
+        Err(Error::not_found(format!(
+            "ledger shard {shard} is not in this project"
+        )))
+    } else {
+        ledgers.call(from, shard, call, bodies).await
+    };
+    ledger::answer(channel, answered).await
+}
+
+async fn managed<T>(
+    request: copy::Request,
+    id: AttemptId,
+    staging: PathBuf,
+    mut channel: T,
+    management: ManagementHandle,
+) -> Result<()>
+where
+    T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static,
+{
+    let cancel = CancellationToken::new();
+    let _cancel_on_drop = cancel.clone().drop_guard();
+    let acquiring = {
+        let (request, cancel) = (request.clone(), cancel.clone());
+        task::spawn_blocking(move || management.acquire(id, request, cancel))
+    };
+    let owner = match acquiring.await? {
+        Ok(owner) => owner,
+        Err(error) => {
+            let rejection = copy::Response::Rejected {
+                message: reason::of(&error),
+            };
+            write_frame(&mut channel, &rejection).await?;
+            channel.shutdown().await?;
+            return Ok(());
+        }
+    };
+    // Claim the transport before bootstrap; the public client may stage input
+    // while the bounded helper is starting.
+    write_frame(&mut channel, &copy::Response::Ready).await?;
+    let (mut channel, result) = task::spawn_blocking(move || {
+        let result = transfer::run(&mut channel, staging, request, &owner, cancel);
+        (channel, result)
+    })
+    .await?;
+    let closed =
+        capsid_host::with_deadline(SHUTDOWN_TIMEOUT, "attachment shutdown", channel.shutdown())
+            .await;
+    result?;
+    Ok(closed??)
+}
+
+#[cfg(test)]
+mod tests {
+    use capsid_core::{Category, testing::Result as TestResult};
+    use capsid_model::{execution::Delivery, logs::LogStream};
+    use capsid_store::{testing, testing::new_instance};
+
+    use super::*;
+
+    // The worker trusts a ticket only for an attempt its own journal accepted
+    // for that instance, on its own node.
+    #[test]
+    fn test_a_ticket_for_an_attempt_of_another_instance_or_node_is_refused() -> TestResult {
+        let temporary = tempfile::tempdir()?;
+        let root = &StateRoot::new(temporary.path());
+        let (mut journal, session) = testing::enrolled_journal(&root.worker_db())?;
+        let mut source = testing::store()?;
+        let mut accepted = Vec::new();
+        for name in ["owned", "foreign"] {
+            accepted.push(
+                source
+                    .create_instance(
+                        new_instance(RequestId::new(), testing::small_spec(name)).on(session.node),
+                    )?
+                    .instance,
+            );
+        }
+        let mut receipt = None;
+        while let Some(command) = source.worker_command(session.node, receipt.as_ref())? {
+            receipt = Some(testing::accept_execution(
+                &mut journal,
+                &Delivery { session, command },
+            )?);
+        }
+        let ticket = |target: Target| Ticket {
+            id: TicketId::new(),
+            target: Destination::Attempt(target),
+            operation: Operation::Logs {
+                offset: 0,
+                stream: LogStream::Application,
+                wait_ms: 0,
+            },
+        };
+        let crossed = ticket(Target {
+            project: ProjectId::DEFAULT,
+            node: session.node,
+            instance: accepted[0].id,
+            attempt: accepted[1].attempt,
+        });
+        let refused = prepare(root, session, &crossed)
+            .err()
+            .ok_or("a crossed attempt was prepared")?;
+        assert!(
+            refused
+                .to_string()
+                .contains("not in accepted worker intent"),
+            "{refused}"
+        );
+        let elsewhere = ticket(Target {
+            project: ProjectId::DEFAULT,
+            node: NodeId::new(),
+            instance: accepted[0].id,
+            attempt: accepted[0].attempt,
+        });
+        let refused = prepare(root, session, &elsewhere)
+            .err()
+            .ok_or("another node's ticket was prepared")?;
+        assert!(refused.to_string().contains("another node"), "{refused}");
+        prepare(
+            root,
+            session,
+            &ticket(Target {
+                project: ProjectId::DEFAULT,
+                node: session.node,
+                instance: accepted[0].id,
+                attempt: accepted[0].attempt,
+            }),
+        )?;
+        let worker = |operation| Ticket {
+            id: TicketId::new(),
+            target: Destination::Worker {
+                project: ProjectId::DEFAULT,
+                node: session.node,
+            },
+            operation,
+        };
+        let shard = ShardId::new();
+        assert!(matches!(
+            prepare(root, session, &worker(Operation::Ledger { shard }))?,
+            Prepared::Ledger { shard: prepared, .. } if prepared == shard
+        ));
+        let refused = prepare(root, session, &worker(Operation::Result { offset: 0 }))
+            .err()
+            .ok_or("a worker ticket reached an attempt")?;
+        assert!(refused.to_string().contains("does not fit"), "{refused}");
+        Ok(())
+    }
+
+    #[test]
+    fn test_workspace_channel_cannot_execute_or_stop_an_application() {
+        for action in [
+            capsid_protocol::GuestAction::Exec {
+                argv: vec!["/bin/sh".into()],
+                overrides: Default::default(),
+                options: Default::default(),
+                initial_size: None,
+            },
+            capsid_protocol::GuestAction::Stop { grace_ms: 0 },
+            capsid_protocol::GuestAction::ManageFiles { user: "0".into() },
+        ] {
+            assert!(
+                matches!(validate_workspace_action(&action), Err(error) if error.category() == Category::PermissionDenied)
+            );
+        }
+        assert!(validate_workspace_action(&capsid_protocol::GuestAction::Capabilities).is_ok());
+    }
+}

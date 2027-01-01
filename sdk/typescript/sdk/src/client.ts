@@ -20,6 +20,7 @@ import type {
   Whoami,
 } from './generated/api.ts';
 import { NEXT_HEADER } from './generated/constants.ts';
+import { Images } from './images.ts';
 import { segment } from './route.ts';
 import { Checkpoint, type CreateOptions, Sandbox } from './sandbox.ts';
 import { milliseconds } from './time.ts';
@@ -80,9 +81,12 @@ export class Client {
 
   private readonly connection: Connection;
 
+  readonly images: Images;
+
   constructor(connection: Connection) {
     this.connection = connection;
     this.transport = connection.transport;
+    this.images = new Images(this.transport);
   }
 
   static async connect(options: ConnectOptions = {}): Promise<Client> {
@@ -102,7 +106,8 @@ export class Client {
     return this.transport.call('GET', '/whoami');
   }
 
-  // Starts a sandbox and returns it once it runs.
+  // Starts a sandbox of an image, such as `tools`, `tools@3`, or a registry
+  // reference, and returns it once it runs.
   createSandbox(image: string, options: CreateOptions = {}): Promise<Sandbox> {
     return Sandbox.create(this.transport, image, options);
   }
@@ -122,16 +127,20 @@ export class Client {
     return new Browser(this.transport, name);
   }
 
-  // The project's sandboxes, and its other instances.
-  sandboxes(): AsyncGenerator<Instance> {
-    return this.pages('/instances');
+  // The project's sandboxes, and its other instances, with `tags` only those
+  // that have all of them.
+  sandboxes(options: { tags?: Record<string, string> } = {}): AsyncGenerator<Instance> {
+    const tag = Object.entries(options.tags ?? {}).map(([key, value]) => `${key}=${value}`);
+    return this.pages('/instances', { tag });
   }
 
   // Every record of a list that the API answers in pages.
-  private async *pages<T>(route: string): AsyncGenerator<T> {
+  private async *pages<T>(route: string, query: Query = {}): AsyncGenerator<T> {
     let after: string | undefined;
     do {
-      const { body, headers } = await this.transport.read('GET', route, { query: { after } });
+      const { body, headers } = await this.transport.read('GET', route, {
+        query: { ...query, after },
+      });
       yield* JSON.parse(body.toString()) as T[];
       const next = headers[NEXT_HEADER];
       after = typeof next === 'string' ? next : undefined;

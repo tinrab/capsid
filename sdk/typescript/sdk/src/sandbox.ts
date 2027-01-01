@@ -1,9 +1,20 @@
 import { randomUUID } from 'node:crypto';
 
-import { Busy, Conflict, failure, Internal, InvalidInput, NotFound, TimedOut } from './errors.ts';
+import {
+  Busy,
+  Conflict,
+  failure,
+  Internal,
+  InvalidInput,
+  NotFound,
+  QuotaExceeded,
+  TimedOut,
+} from './errors.ts';
 import { Forward } from './forward.ts';
 import type {
   Checkpoint as CheckpointRecord,
+  Delay,
+  Egress,
   Entry,
   ExecOutput,
   ExitOutcome,
@@ -11,21 +22,25 @@ import type {
   FsOperation,
   FsReply,
   GuestResult,
+  ImageOperation,
   Instance,
   LinkKind,
   Link as LinkRecord,
   Operation,
   RemoveRequest,
   RestoreReply,
+  RunIntent,
   RunResponse,
   RunSpec,
+  SandboxChange,
   Size,
 } from './generated/api.ts';
 import { EXEC_PROTOCOL, MAX_FILE_PIECE_BYTES } from './generated/constants.ts';
+import { tagged } from './images.ts';
 import { segment } from './route.ts';
 import { usualRuntime } from './runtime.ts';
 import { Session } from './session.ts';
-import { deadline, milliseconds, sleep } from './time.ts';
+import { deadline, milliseconds, now, sleep } from './time.ts';
 import type { Transport } from './transport.ts';
 
 // The main process waits until it is stopped, with any image's /bin/sh.
@@ -40,6 +55,9 @@ const CHECKPOINT_TIMEOUT = 300;
 // A fork on another worker waits while the checkpoint travels there.
 const FORK_TIMEOUT = 600;
 
+// The daemon has 30 minutes to read a sandbox's changes.
+const COMMIT_TIMEOUT = 2400;
+
 // How many forks that found no room ask for it, and how often: the daemon
 // forgets a fork's place in line once it isn't asked for anymore.
 const FORKS_IN_LINE = 4;
@@ -49,45 +67,96 @@ const FORK_INTERVAL = 1;
 const POLL_INTERVAL = 0.2;
 
 // How long an attach waits for the command's earlier attachment to let go.
-const ATTACH_TIMEOUT = 5;
+const DETACH_TIMEOUT = 5;
+
+// How long an attach waits for a session to be free. The command runs and
+// keeps its output meanwhile, so a caller that gave up at once and tried again
+// would run it twice.
+const SESSION_TIMEOUT = 60;
 
 const ATTACH_INTERVAL = 0.05;
+
+const MAX_ATTACH_INTERVAL = 1;
 
 // How long one read of a followed log waits for output.
 const LOG_WAIT = 2;
 
-// Polls `probe` until it returns a value, for at most `timeout` seconds.
+// How long an attach that failed with `error` is tried again.
+function attachPatience(error: unknown): number {
+  if (error instanceof Conflict) {
+    return DETACH_TIMEOUT;
+  }
+  return error instanceof Busy || error instanceof QuotaExceeded ? SESSION_TIMEOUT : 0;
+}
+
+// Polls `probe` until it returns a value, for at most `timeout` seconds, or as
+// many since `probe` last started over.
 export async function until<T>(
   timeout: number,
   what: string,
-  probe: () => Promise<T | undefined>,
+  probe: (startOver: () => void) => Promise<T | undefined>,
 ): Promise<T> {
-  const end = deadline(timeout);
+  let end = deadline(timeout);
+  const startOver = () => {
+    end = deadline(timeout);
+  };
   while (true) {
-    const found = await probe();
+    const found = await probe(startOver);
     if (found !== undefined) {
       return found;
     }
-    if (Date.now() > end) {
+    if (now() > end) {
       throw new TimedOut(`${what} took longer than ${timeout} s`);
     }
     await sleep(POLL_INTERVAL);
   }
 }
 
-// Waits for an operation to complete, and throws the error of its failure.
+// An operation once it's complete; throws the error of one that failed.
+async function completed(transport: Transport, id: string): Promise<Operation | undefined> {
+  const operation = await transport.call<Operation>('GET', `/operations/${segment(id)}`);
+  if (operation.state.kind === 'failed') {
+    throw failure(operation.state.category ?? 'internal', operation.state.reason);
+  }
+  return operation.state.kind === 'complete' ? operation : undefined;
+}
+
 async function waitOperation(
   transport: Transport,
   id: string,
   timeout: number,
 ): Promise<Operation> {
-  return until(timeout, `operation ${id}`, async () => {
-    const operation = await transport.call<Operation>('GET', `/operations/${segment(id)}`);
-    if (operation.state.kind === 'failed') {
-      throw failure(operation.state.category ?? 'internal', operation.state.reason);
-    }
-    return operation.state.kind === 'complete' ? operation : undefined;
-  });
+  return until(timeout, `operation ${id}`, () => completed(transport, id));
+}
+
+// Whether the leader still gets the image of the run.
+function awaitsImage({ state }: RunIntent): boolean {
+  if (state.kind !== 'pending') {
+    return false;
+  }
+  switch (state.stage) {
+    case 'capacity':
+    case 'quota':
+      return false;
+    default:
+      return true;
+  }
+}
+
+// Whether the instance's worker still gets the files that it starts from.
+function awaitsFiles({ observed }: Instance): boolean {
+  if (observed.kind !== 'pending') {
+    return false;
+  }
+  switch (observed.reason) {
+    case 'fetching_image':
+    case 'preparing_image':
+    case 'fetching_bundle':
+    case 'fetching_dataset':
+      return true;
+    default:
+      return false;
+  }
 }
 
 // Waits until every sandbox of a fork started; none is left when one didn't.
@@ -121,7 +190,7 @@ export async function launch(transport: Transport, run: RunSpec): Promise<void> 
   let reply = await transport.call<RunResponse>('POST', '/runs', {
     body: { request_id: requestId, run },
   });
-  const creation = await until(START_TIMEOUT, `the run of ${run.name}`, async () => {
+  const creation = await until(START_TIMEOUT, `the run of ${run.name}`, async (startOver) => {
     if ('instance' in reply) {
       return reply;
     }
@@ -131,10 +200,23 @@ export async function launch(transport: Transport, run: RunSpec): Promise<void> 
     if (reply.state.kind === 'cancelled') {
       throw new Internal(`the run of ${run.name} was cancelled`);
     }
+    if (awaitsImage(reply)) {
+      startOver();
+    }
     reply = await transport.call<RunResponse>('GET', `/runs/${requestId}`);
     return undefined;
   });
-  await waitOperation(transport, creation.operation.id, START_TIMEOUT);
+  const { instance, operation } = creation;
+  await until(START_TIMEOUT, `the start of ${run.name}`, async (startOver) => {
+    const done = await completed(transport, operation.id);
+    if (
+      done === undefined &&
+      awaitsFiles(await transport.call<Instance>('GET', `/instances/${segment(instance.id)}`))
+    ) {
+      startOver();
+    }
+    return done;
+  });
 }
 
 // What a checkpoint can do with the files that the guest has cached.
@@ -150,7 +232,11 @@ export interface CreateOptions {
   writableMib?: number;
   // `firecracker` by default, or `gvisor` with a GPU or if no worker has KVM.
   runtime?: RunSpec['runtime'];
-  egress?: RunSpec['egress'];
+  // `none` by default, `public`, or `{ allow: { hosts, secrets } }`. A host is
+  // `HOST[:PORT]`, and a secret `[ENV=]SECRET@HOST[:PORT][:FORM]`: Capsid adds
+  // it to the requests for that host, and programs in the sandbox can't read
+  // it. `public: true` in place of `hosts` allows all of them.
+  egress?: Egress;
   // The private network it joins, by name or ID.
   network?: string;
   // The services of the network that it calls, each as `SERVICE:PORT`.
@@ -171,9 +257,48 @@ export interface CreateOptions {
   screen?: boolean;
   // It can run containers of its own, as BuildKit and Podman do.
   containers?: boolean;
+  // Labels of the workers that it may run on.
   labels?: Record<string, string>;
+  // Tags of your own, by which `Client.sandboxes` finds it.
+  tags?: Record<string, string>;
   // Any other field of the run, which wins over the options above.
   spec?: Partial<RunSpec>;
+}
+
+export interface UpdateOptions {
+  // Seconds from now after which the sandbox stops, or `never`.
+  lifetime?: number | 'never';
+  // Seconds idle after which it sleeps, or `never`.
+  sleepAfter?: number | 'never';
+  // Tags to set, and with `null` to remove.
+  tags?: Record<string, string | null>;
+  // What it may reach from now on, in place of what it could. A sandbox that
+  // started with `none` has no network card, so this can't change it.
+  egress?: Egress;
+  // Hosts to add to those it reaches, each as `HOST[:PORT]`.
+  allowHosts?: string[];
+  // Hosts at which Capsid adds a secret, each as `[ENV=]SECRET@HOST[:PORT][:FORM]`.
+  secretHosts?: string[];
+  // Hosts that it may no longer reach, with the secrets there.
+  denyHosts?: string[];
+}
+
+function delay(value: number | 'never' | undefined): Delay | undefined {
+  return typeof value === 'number' ? { after_ms: milliseconds(value) } : value;
+}
+
+function egressChange(options: UpdateOptions): SandboxChange['egress'] {
+  const { egress, allowHosts, secretHosts, denyHosts } = options;
+  const edits = allowHosts !== undefined || secretHosts !== undefined || denyHosts !== undefined;
+  if (egress === undefined) {
+    return edits
+      ? { edit: { allow: allowHosts, secrets: secretHosts, deny: denyHosts } }
+      : undefined;
+  }
+  if (edits) {
+    throw new InvalidInput('`egress` replaces every host, so it goes without lists of hosts');
+  }
+  return { set: egress };
 }
 
 // How a run joins the private network that its options name.
@@ -195,6 +320,12 @@ export interface CaptureOptions {
   name?: string;
   keepRunning?: boolean;
   pageCache?: PageCache;
+}
+
+export interface CommitOptions {
+  // Keeps the base image's command, working directory, and user instead of the
+  // sandbox's.
+  baseProcess?: boolean;
 }
 
 export interface ExecOptions {
@@ -266,7 +397,8 @@ export class Process {
   // Attaches to the command, with its output from `offset`.
   async attach(options: { offset?: number } = {}): Promise<Session> {
     const offset = options.offset ?? 0;
-    const end = deadline(ATTACH_TIMEOUT);
+    const started = now();
+    let interval = ATTACH_INTERVAL;
     while (true) {
       try {
         const { socket, head } = await this.transport.upgrade(
@@ -276,11 +408,11 @@ export class Process {
         );
         return new Session(socket, head, offset);
       } catch (error) {
-        // The command's last attachment may not have let go yet.
-        if (!(error instanceof Conflict) || Date.now() > end) {
+        if (now() >= started + attachPatience(error) * 1000) {
           throw error;
         }
-        await sleep(ATTACH_INTERVAL);
+        await sleep(interval);
+        interval = Math.min(interval * 2, MAX_ATTACH_INTERVAL);
       }
     }
   }
@@ -661,6 +793,7 @@ export class Sandbox {
       screen: options.screen,
       containers: options.containers,
       placement: options.labels === undefined ? undefined : { labels: options.labels },
+      tags: options.tags,
       ...options.spec,
     };
     await launch(transport, run);
@@ -677,6 +810,22 @@ export class Sandbox {
     return this.transport.call('GET', this.route());
   }
 
+  // Changes the sandbox while it runs, sleeps, or is stopped, and returns once
+  // it runs with the change.
+  update(options: UpdateOptions): Promise<Instance> {
+    return this.transport.call('POST', this.route('/set'), {
+      body: {
+        request_id: randomUUID(),
+        change: {
+          lifetime: delay(options.lifetime),
+          sleep_after: delay(options.sleepAfter),
+          tags: options.tags,
+          egress: egressChange(options),
+        } satisfies SandboxChange,
+      },
+    });
+  }
+
   // Returns once the sandbox runs, and throws if it stopped or failed.
   async waitRunning(options: { timeout?: number } = {}): Promise<Instance> {
     return until(options.timeout ?? START_TIMEOUT, `the start of ${this.name}`, async () => {
@@ -688,6 +837,7 @@ export class Sandbox {
         case 'failed':
           throw failure(observed.category ?? 'internal', observed.reason);
         case 'stopped':
+        case 'interrupted':
         case 'unknown':
         case 'removed':
           throw new Internal(`${this.name} is ${observed.kind}`);
@@ -835,6 +985,33 @@ export class Sandbox {
     return checkpoint;
   }
 
+  // Saves the sandbox's files as the next version of the image `name`, and
+  // returns that version, such as `tools@3`. The sandbox runs on.
+  async commit(name: string, options: CommitOptions = {}): Promise<string> {
+    const body = { request_id: randomUUID(), name, base_process: options.baseProcess ?? false };
+    const ask = () => this.transport.call<ImageOperation>('POST', this.route('/commit'), { body });
+    let operation = await ask();
+    return until(COMMIT_TIMEOUT, `the commit of ${this.name}`, async () => {
+      const { state } = operation;
+      if (state.kind === 'ready') {
+        return tagged(state.image);
+      }
+      if (state.kind === 'failed') {
+        throw failure(state.category, state.reason);
+      }
+      try {
+        operation = await this.transport.call('GET', `/image-requests/${body.request_id}`);
+      } catch (error) {
+        // Another controller leads, which doesn't know the request.
+        if (!(error instanceof NotFound)) {
+          throw error;
+        }
+        operation = await ask();
+      }
+      return undefined;
+    });
+  }
+
   // New sandboxes with what this one has now, which goes on running. All of
   // them run once this returns, or none is left, unless they start `gradually`.
   async fork(names: string[], options: ForkOptions = {}): Promise<Sandbox[]> {
@@ -882,7 +1059,8 @@ export class Sandbox {
     try {
       await this.operation('stop');
     } catch (error) {
-      if (!['stopped', 'failed', 'removed', undefined].includes(await this.observed())) {
+      const ended = ['stopped', 'failed', 'interrupted', 'removed', undefined];
+      if (!ended.includes(await this.observed())) {
         throw error;
       }
     }

@@ -43,41 +43,43 @@ Without it, the profile belongs to your own project, or to the cluster if you ha
 
 The quota is how much a project and every project below it can hold together.
 
-| Option              | API name          | Default          | Limits                                            |
-| ------------------- | ----------------- | ---------------- | ------------------------------------------------- |
-| `--vcpus`           | `vcpus`           | none             | vCPUs of instances                                |
-| `--memory`          | `memory_mib`      | none             | Memory of instances                               |
-| `--gpus`            | `gpus`            | none             | GPUs, of all kinds together or of one kind        |
-| `--instances`       | `instances`       | none             | Instances, until they are removed                 |
-| `--disk`            | `disk_mib`        | none             | Volumes and writable disks                        |
-| `--snapshots`       | `snapshot_mib`    | none             | Backups and checkpoints                           |
-| `--logs`            | `log_mib`         | 64 MiB           | Logs of instances that ended                      |
-| `--sessions`        | `sessions`        | 8 on each daemon | Open terminals and other attached streams         |
-| `--networks`        | `networks`        | 16               | Private networks                                  |
-| `--routes`          | `routes`          | 512              | Routes                                            |
-| `--api-keys`        | `api_keys`        | 2,048            | API keys for routes                               |
-| `--ledgers`         | `ledgers`         | 512              | Ledgers                                           |
-| `--ledger-size`     | `ledger_mib`      | none             | What ledgers store together, with their snapshots |
-| `--buckets`         | `buckets`         | 512              | Buckets                                           |
-| `--bucket-size`     | `bucket_mib`      | none             | What buckets hold together                        |
-| `--datasets`        | `datasets`        | 512              | Datasets                                          |
-| `--dataset-size`    | `dataset_mib`     | none             | What datasets hold together                       |
-| `--secrets`         | `secrets`         | 2,048            | Named secrets                                     |
-| `--pools`           | `pools`           | 4                | Pools                                             |
-| `--functions`       | `functions`       | 128              | Functions                                         |
-| `--scripts`         | `scripts`         | 128              | Scripts                                           |
-| `--durable-classes` | `durable_classes` | 8                | Durable classes                                   |
-| `--durable-size`    | `durable_mib`     | none             | What durables store together                      |
-| `--workloads`       | `workloads`       | 512              | Workloads, without the jobs of job groups         |
-| `--job-groups`      | `job_groups`      | 16               | Job groups                                        |
-| `--workspaces`      | `workspaces`      | 64               | Workspaces                                        |
-| `--tokens`          | `tokens`          | 512              | API tokens                                        |
-| `--projects`        | `projects`        | 2,048            | Projects below this one, at all levels            |
+| Option              | API name          | Default            | Limits                                                         |
+| ------------------- | ----------------- | ------------------ | -------------------------------------------------------------- |
+| `--vcpus`           | `vcpus`           | none               | vCPUs of instances                                             |
+| `--memory`          | `memory_mib`      | none               | Memory of instances                                            |
+| `--gpus`            | `gpus`            | none               | GPUs, of all kinds together or of one kind                     |
+| `--instances`       | `instances`       | none               | Instances, until they are removed                              |
+| `--disk`            | `disk_mib`        | none               | Volumes and writable disks                                     |
+| `--snapshots`       | `snapshot_mib`    | none               | Backups and checkpoints                                        |
+| `--logs`            | `log_mib`         | 64 MiB             | Logs of instances that ended                                   |
+| `--sessions`        | `sessions`        | 512 on each daemon | Commands and terminals with a client, and connections to ports |
+| `--networks`        | `networks`        | 16                 | Private networks                                               |
+| `--routes`          | `routes`          | 512                | Routes                                                         |
+| `--api-keys`        | `api_keys`        | 2,048              | API keys for routes                                            |
+| `--ledgers`         | `ledgers`         | 512                | Ledgers                                                        |
+| `--ledger-shards`   | `ledger_shards`   | none               | The shards of ledgers together                                 |
+| `--ledger-size`     | `ledger_mib`      | none               | What ledgers store together, with their snapshots              |
+| `--buckets`         | `buckets`         | 512                | Buckets                                                        |
+| `--bucket-size`     | `bucket_mib`      | none               | What buckets hold together                                     |
+| `--image-size`      | `image_mib`       | none               | What images take together, compressed                          |
+| `--datasets`        | `datasets`        | 512                | Datasets                                                       |
+| `--dataset-size`    | `dataset_mib`     | none               | What datasets hold together                                    |
+| `--secrets`         | `secrets`         | 2,048              | Named secrets                                                  |
+| `--pools`           | `pools`           | 4                  | Pools                                                          |
+| `--functions`       | `functions`       | 128                | Functions                                                      |
+| `--scripts`         | `scripts`         | 128                | Scripts                                                        |
+| `--durable-classes` | `durable_classes` | 8                  | Durable classes                                                |
+| `--durable-size`    | `durable_mib`     | none               | What durables store together                                   |
+| `--workloads`       | `workloads`       | 512                | Workloads, without the jobs of job groups                      |
+| `--job-groups`      | `job_groups`      | 16                 | Job groups                                                     |
+| `--workspaces`      | `workspaces`      | 64                 | Workspaces                                                     |
+| `--tokens`          | `tokens`          | 512                | API tokens                                                     |
+| `--projects`        | `projects`        | 2,048              | Projects below this one, at all levels                         |
 
 **Rules**
 
 - The defaults apply to a top-level project and the projects below it together, and also with the profile `unrestricted`.
-  Each is an eighth of what the whole cluster can hold, except for sessions, of which a daemon has 16.
+  Each is an eighth of what the whole cluster can hold, or for sessions, of the 4,096 that a daemon carries.
   The project named `default` can use all of it.
 - A limit above what the cluster can hold is refused.
 - `--unset NAME` removes a limit, and takes the API name.
@@ -86,6 +88,8 @@ The quota is how much a project and every project below it can hold together.
   A stopped Docker container keeps counting its GPUs.
 - A sleeping sandbox counts its checkpoint under `--snapshots`.
   Waking it counts as a start, so it stays asleep while the project has no room for it.
+- `--image-size` counts a layer once, also if many images and versions of the project have it.
+  An image that a project shares counts only in the project that has it.
 - The copies of a [standby](/docs/reference/sleep-and-standby) count under `--snapshots` on both workers that keep them.
 - `--gpus 8` limits all GPUs together, and `--gpus h100-80gb=4` limits one kind.
   Repeat the option for more kinds.
@@ -94,8 +98,8 @@ The quota is how much a project and every project below it can hold together.
 - `--logs` refuses nothing: when it's used up, the project's oldest logs are deleted.
 - Past `--durable-size`, commits that make a durable bigger answer 507, as [Storage limits](/docs/reference/durable-class#storage-limits) describes.
   The size is what workers last reported, about every 30 seconds.
-- Past `--ledger-size`, appends and claims answer 507.
-  Reads, snapshots, trims, and releases work, so storing a snapshot and trimming makes room.
+- Past `--ledger-size`, appends answer 507.
+  Claims, reads, snapshots, trims, and releases work, so storing a snapshot and trimming makes room.
   The size is what each ledger's sequencer last reported, about every 2 seconds.
 
 ## Ceilings
@@ -107,17 +111,18 @@ For jobs, scripts, durable classes, and ledgers, the Default column says what an
 
 ### Instances, workloads, and stored objects
 
-| Name                    | Range                      | Limits                                                          |
-| ----------------------- | -------------------------- | --------------------------------------------------------------- |
-| `instance_vcpus`        | 1 to 255                   | vCPUs of an instance; a Firecracker VM has at most 32           |
-| `instance_memory_mib`   | 128 to 16,777,216 (16 TiB) | Memory of an instance                                           |
-| `instance_writable_mib` | 32 to 16,777,216 (16 TiB)  | Writable disk of an instance                                    |
-| `instance_gpus`         | 0 to 64                    | GPUs of an instance                                             |
-| `instance_priority`     | 0 to 100                   | [Priority](/docs/reference/manifest#placement) of an instance   |
-| `workload_replicas`     | 1 to 256                   | Replicas of a service, also the most that autoscaling can start |
-| `image_mib`             | 1 to 65,536 (64 GiB)       | An image, unpacked                                              |
-| `dataset_mib`           | 1 to 16,777,216 (16 TiB)   | One version of a dataset                                        |
-| `object_mib`            | 1 to 1,048,576 (1 TiB)     | One object of a bucket                                          |
+| Name                    | Range                        | Limits                                                                                                       |
+| ----------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `instance_vcpus`        | 1 to 255                     | vCPUs of an instance; a Firecracker VM has at most 32                                                        |
+| `instance_memory_mib`   | 128 to 16,777,216 (16 TiB)   | Memory of an instance                                                                                        |
+| `instance_writable_mib` | 32 to 16,777,216 (16 TiB)    | Writable disk of an instance                                                                                 |
+| `instance_gpus`         | 0 to 64                      | GPUs of an instance                                                                                          |
+| `instance_lifetime_ms`  | 1 to 2,592,000,000 (30 days) | How long a sandbox runs from its start, in milliseconds. It doesn't hold for workloads, pools, and functions |
+| `instance_priority`     | 0 to 100                     | [Priority](/docs/reference/manifest#placement) of an instance                                                |
+| `workload_replicas`     | 1 to 256                     | Replicas of a service, also the most that autoscaling can start                                              |
+| `image_mib`             | 1 to 65,536 (64 GiB)         | One image, unpacked                                                                                          |
+| `dataset_mib`           | 1 to 16,777,216 (16 TiB)     | One version of a dataset                                                                                     |
+| `object_mib`            | 1 to 1,048,576 (1 TiB)       | One object of a bucket                                                                                       |
 
 ### Functions
 
@@ -164,12 +169,12 @@ The limits that no profile changes are in [Durable class](/docs/reference/durabl
 
 ### Ledgers
 
-| Name                  | Default | Range                | Limits                         |
-| --------------------- | ------- | -------------------- | ------------------------------ |
-| `ledger_storage_mib`  | 1,024   | 1 to 16,384 (16 GiB) | What one ledger stores         |
-| `ledger_batch_kib`    | 1,024   | 1 to 1,024           | One append                     |
-| `ledger_append_rate`  | 200     | 1 to 10,000          | Appends to one ledger a second |
-| `ledger_snapshot_mib` | 256     | 1 to 4,096 (4 GiB)   | One snapshot of a ledger       |
+| Name                  | Default | Range                | Limits                        |
+| --------------------- | ------- | -------------------- | ----------------------------- |
+| `ledger_storage_mib`  | 1,024   | 1 to 16,384 (16 GiB) | What one shard stores         |
+| `ledger_entry_kib`    | 1,024   | 1 to 1,024           | One entry of a ledger         |
+| `ledger_append_rate`  | 200     | 1 to 10,000          | Appends to one shard a second |
+| `ledger_snapshot_mib` | 256     | 1 to 4,096 (4 GiB)   | One snapshot of a ledger      |
 
 ### When a ceiling is checked
 
@@ -186,20 +191,20 @@ Lowering a ceiling doesn't stop what runs, but these ceilings also reach what ex
 - `job_timeout_ms`, from the job's next attempt.
 - The `script_` ceilings, from the script's next request.
 - `durable_waiting`, `durable_alarm_ms`, and `durable_sockets`, a few seconds later for every class.
-- `ledger_batch_kib`, `ledger_append_rate`, and `ledger_snapshot_mib`, a few seconds later for every ledger.
+- `ledger_entry_kib`, `ledger_append_rate`, and `ledger_snapshot_mib`, a few seconds later for every ledger.
 
 ## Defaults
 
-`--default NAME=VALUE` sets the value that a job, a script, a durable class, or a ledger gets when it leaves it out.
+`--default NAME=VALUE` sets the value that a sandbox, a job, a script, a durable class, or a ledger gets when it leaves it out.
 `--default NAME` clears it.
-The names are `job_timeout_ms`, the six `script_` names, `durable_shards`, `durable_storage_mib`, and `ledger_storage_mib`.
+The names are `instance_lifetime_ms`, `job_timeout_ms`, the six `script_` names, `durable_shards`, `durable_storage_mib`, and `ledger_storage_mib`.
 
 **Rules**
 
 - A default can't be above the same profile's ceiling.
 - If another level has a lower ceiling, the object gets that ceiling.
 - If no level sets a default but one has a ceiling, the object's value is never above the ceiling.
-  A job without a timeout, for example, gets the ceiling as its timeout.
+  A job without a timeout, for example, gets the ceiling as its timeout, and a sandbox without a lifetime gets the ceiling as its lifetime.
 - `durable_storage_mib` applies only to script classes, since an image class without `storage_mib` has no storage.
 
 ## Policy
@@ -227,7 +232,8 @@ The policy is what a project may do.
 
 - Capsid checks the policy when you create, change, or start something.
   A running instance keeps what it has, and a restart doesn't check again.
-- With `--egress policies`, instances can't use a policy whose `permissions` are `"any"`, or any policy as `brokered:NAME`, since both reach the whole internet.
+- With `--egress policies`, instances can use hosts that they list and policies that list hosts.
+  They can't use a policy whose `reach` is `"public"` or `"any"`, since both reach the whole internet.
 - `--network-speed` applies to each instance from its next start.
 - `--placement` can be repeated, and `--clear-placement` removes all labels.
 - `--destination` can be repeated up to 16 times, and `--clear-destinations` removes them all.
@@ -272,6 +278,7 @@ capsid profile put team \
 | `instance_seconds`     | Running instances                                                              |
 | `disk_mib_seconds`     | Volumes and writable disks, also of stopped instances                          |
 | `snapshot_mib_seconds` | Backups and checkpoints                                                        |
+| `image_mib_seconds`    | Images, compressed; a layer that several images of a project have counts once  |
 | `dataset_mib_seconds`  | Datasets; equal files of a project count once, however many hosts have them    |
 | `bucket_mib_seconds`   | Buckets; equal objects of a project count once                                 |
 | `bucket_writes`        | Puts and copies of objects                                                     |
@@ -284,7 +291,7 @@ capsid profile put team \
 | `durable_requests`     | Requests, alarm runs, and WebSocket messages that reached durables             |
 | `ledger_mib_seconds`   | What ledgers store, with snapshots, as their sequencers report it              |
 | `ledger_append_mib`    | The entries appended to ledgers                                                |
-| `ledger_appends`       | Appends to ledgers, one for each batch                                         |
+| `ledger_appends`       | Appends to ledgers                                                             |
 | `cost`                 | What all of it costs, at the [prices](/docs/concepts/usage-and-budgets#prices) |
 
 **Rules**

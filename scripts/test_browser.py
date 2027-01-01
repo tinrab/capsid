@@ -61,6 +61,19 @@ await page.evaluate(() => {
 await page.keyboard.press('Control+c');
 """
 
+# A page that asks after the code that opened it has ended.
+ASK_LATER = """
+await page.evaluate(() => {
+  setTimeout(() => { document.title = `said ${confirm('Empty the cart?')}`; }, 1000);
+});
+"""
+
+# The titles of the tabs, also while a dialog is open.
+TITLES = """
+const tabs = await fetch('http://127.0.0.1:9222/json/list');
+console.log((await tabs.json()).map(({ title }) => title).join());
+"""
+
 # An app that only sandboxes on its private network can reach.
 APP = "http.createServer((_, answer) => answer.end('inside')).listen(80)"
 
@@ -174,6 +187,34 @@ def playwright(report, browser):
         and browser.fs.read("/tmp/receipt").decode() == browser_site.RECEIPT
         and browser.fs.read(f"/home/browser/Downloads/{saved}").decode()
         == browser_site.RECEIPT,
+    )
+
+
+def dialogs(report, session, edge, browser):
+    """A dialog waits for a person while no code runs, and holds up no code."""
+    before = title(browser)
+    control = address(browser.link("control").url)
+    screen = Screen(edge, control)
+    browser.run(ASK_LATER)
+
+    def confirmed():
+        screen.type("")
+        node = ("node", "--input-type=module", "-e", TITLES)
+        return b"said true" in browser.exec(*node).stdout
+
+    session.wait(confirmed, 30)
+    screen.socket.close()
+    browser.run(ASK_LATER)
+    time.sleep(3)
+    left = browser.run("return page.title()")
+    during = browser.run("return page.evaluate(() => confirm('Pay now?'))")
+    browser.run(f"await page.evaluate(() => {{ document.title = {before!r}; }})")
+    report.check(
+        "a person answers a dialog, and code goes on after one and says so",
+        left.value == "said false"
+        and "Empty the cart?" in "".join(left.log)
+        and during.value is False
+        and "Pay now?" in "".join(during.log),
     )
 
 
@@ -349,6 +390,14 @@ def title(browser):
     return browser.run("return 0").title
 
 
+def opening(browser, url):
+    """The browser's error for `url`, or `opened`."""
+    return browser.run(
+        f"return page.goto({json.dumps(url)})"
+        ".then(() => 'opened', (error) => error.message);"
+    ).value
+
+
 def private(report, session, start, cli):
     """A browser with no way out opens an app on its private network."""
     session.command("network", "create", "shop", "--service", "web:80")
@@ -449,31 +498,21 @@ def secrets(report, browser):
 
 def put_policy(report, session, name, **spec):
     path = report.root / f"{name}.json"
-    limits = {
-        "concurrent": 32,
-        "requests": 1000,
-        "bytes": 1 << 30,
-        "lifetime_ms": 600_000,
-        "idle_ms": 60_000,
-    }
-    path.write_text(json.dumps({"kind": "policy", "spec": {**spec, "limits": limits}}))
+    limits = {"requests": 1000, "bytes": 1 << 30}
+    path.write_text(json.dumps({**spec, "limits": limits}))
     session.command("egress", "put", name, "--file", path)
 
 
 def policy(report, session, start):
     host = urllib.parse.urlsplit(SHOP).hostname
-    shop = {"destination": {"host": host, "port": 80}, "operation": "http"}
-    put_policy(report, session, "shop", permissions=[shop])
+    put_policy(report, session, "shop", reach=[f"{host}:80"])
     with start("fenced", egress_policy="shop") as browser:
         reached = title(browser)
-        # The gateway answers for the host that the policy leaves out.
-        answered = browser.run(
-            f"return (await page.goto({json.dumps(OTHER)})).status()"
-        ).value
-        report["fenced"] = {"reached": reached, "answered": answered}
+        refused = opening(browser, OTHER)
+        report["fenced"] = {"reached": reached, "refused": refused}
         report.check(
             "a policy with one host keeps the browser on it",
-            reached == "Sign in" and answered == 403,
+            reached == "Sign in" and "ERR_NAME_NOT_RESOLVED" in refused,
         )
 
 
@@ -505,19 +544,18 @@ def proxied(report, session, start):
     """All of a browser's connections come from its proxy, whose password no
     program in the sandbox sees."""
     for name, password in (("proxy", PROXY_PASSWORD), ("wrong", "wrong")):
-        secret = session.json("secret", "put", name, input=password)["reference"]
+        session.command("secret", "put", name, input=password)
         put_policy(
             report,
             session,
             name,
-            permissions="any",
+            reach="any",
             via={
                 "proxy": {"host": "proxy.capsid.test", "port": PROXY_PORT},
-                "login": {"username": "ana-{instance}", "secret": secret},
+                "login": {"username": "ana-{instance}", "secret": name},
             },
         )
 
-    # A WebSocket needs a tunnel, and a page over HTTP none.
     visit = """
       const visitor = await (await page.goto(url + 'visitor')).text();
       const opened = await page.evaluate((socket) => new Promise((done) => {
@@ -534,10 +572,7 @@ def proxied(report, session, start):
         ).value
         held = session.command("exec", "abroad", "--", "env")
     with start("refused", egress_policy="wrong") as browser:
-        answer = browser.run(
-            f"const answer = await page.goto({json.dumps(OTHER)});"
-            "return [answer.status(), answer.headers()];"
-        ).value
+        answer = opening(browser, OTHER)
     report["proxied"] = {"visitor": visitor, "refused": answer}
     report.check(
         "a browser's connections come from its proxy, without the password inside",
@@ -546,10 +581,8 @@ def proxied(report, session, start):
         and PROXY_PASSWORD not in held,
     )
     report.check(
-        "a proxy that refuses the password is named, and its answer kept back",
-        answer[0] == 502
-        and answer[1]["x-capsid-egress-error"] == "proxy_refused"
-        and "secret realm" not in str(answer),
+        "nothing opens while the proxy refuses the password",
+        "ERR_CONNECTION_RESET" in answer,
     )
 
 
@@ -639,13 +672,12 @@ def main():
                 *("--edge", f"127.0.0.1:{edge}", "--api-listen", api),
                 *("--dns-upstream", DNS, "--seal-file", seal),
             ),
-            default_egress=None,
             kvm=args.runtime != "gvisor",
         )
         report.defer(session.stop_daemon)
         report.defer(session.remove_everything)
         session.start()
-        session.import_image(args.image, "browser", runtime=args.runtime)
+        session.import_image(args.image, "browser")
         session.command("secret", "put", "shop-password", input=SECRET)
         cli = capsidpy.Cli(binary=str(args.capsid), socket=session.socket_path)
 
@@ -659,6 +691,7 @@ def main():
             copies(report, first)
             with start("viewer") as viewer:
                 links(report, session, edge, api, first, viewer)
+                dialogs(report, session, edge, first)
                 recording(report, session, first, viewer)
         with start("two", profile="ana", secrets=secret) as browser:
             report["kept"] = title(browser)

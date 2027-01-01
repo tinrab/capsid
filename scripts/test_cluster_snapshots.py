@@ -2,11 +2,35 @@
 """Save a snapshot of the controllers, lose them, and restore the cluster from it."""
 
 import json
+import uuid
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
 from cli_session import FAILURE, CliSession, seal_key
 from cluster_fixture import Cluster, Controller, join_controller, offline, sandbox
+
+
+def split(session, name):
+    """Splits shard 0 of the ledger from the sandbox `name`, which binds it, and
+    returns the number of the shard that takes over."""
+
+    def post(path, body):
+        url = f"http://127.0.0.1:7377/v1/ledgers/split/{path}"
+        reply = session.command(
+            *("exec", name, "--", "/bin/busybox", "wget", "-q", "-O", "-"),
+            *("--header", f"x-capsid-request-id: {uuid.uuid4()}"),
+            *("--header", "content-type: application/json"),
+            *("--post-data", body, url),
+        )
+        return json.loads(reply)
+
+    epoch = post("claim", "holder")["epoch"]
+    parent = {"shard": 0, "epoch": epoch}
+    request = {"request_id": str(uuid.uuid4()), "shards": [{"parent": parent}]}
+    [successor] = post("shards", json.dumps(request))
+    number = successor["shard"]
+    post(f"end?epoch={epoch}", json.dumps({"successors": [number]}))
+    return number
 
 
 def main():
@@ -36,7 +60,9 @@ def main():
         [node] = cluster.up()
         session.json("secret", "put", "kept", input="before the snapshot")
         session.import_image(args.layout, "base")
-        before = sandbox(session, "before", node)
+        session.command("ledger", "create", "split")
+        before = sandbox(session, "before", node, "--ledger", "split")
+        session.wait(lambda: session.shard("split").get("sequencer"), 60)
 
         snapshot = root / "cluster.snapshot"
         saved = session.json("cluster", "snapshot", "save", snapshot)
@@ -49,6 +75,13 @@ def main():
         # Changes after the snapshot: the restore loses them.
         session.json("secret", "put", "later", input="after the snapshot")
         after = sandbox(session, "after", node)
+        successor = split(session, "before")
+        append = ("ledger", "append", "split", "after the split", "--shard", successor)
+        session.command(*append)
+        session.command("ledger", "create", "later")
+        session.command("ledger", "append", "later", "a note")
+        entries = worker.root / "ledgers" / session.shard("later")["id"]
+        assert entries.is_dir(), entries
         assert runtime(after["attempt"]) == "running"
 
         session.stop_daemon()
@@ -80,6 +113,19 @@ def main():
         assert current["observed"]["kind"] == "running", current
         assert current["attempt"] == before["attempt"], current
         report.check("the worker stops instances the snapshot never held")
+
+        assert session.shard("split")["ended"]["successors"] == [successor]
+        session.wait(lambda: not session.shard("split", successor).get("previous"), 60)
+        read = session.command("ledger", "read", "split", "--shard", successor)
+        assert read.split("\n")[0] == "after the split", read
+        report.check("a ledger that was split after the snapshot keeps both shards")
+
+        assert session.json("cluster", "controllers")["held_since"]
+        assert entries.is_dir(), "a ledger that the snapshot doesn't have is gone"
+        session.json("cluster", "snapshot", "accept")
+        assert "held_since" not in session.json("cluster", "controllers")
+        session.wait(lambda: not entries.exists(), 60)
+        report.check("the worker deletes what the snapshot lacks only once told to")
 
         session.command("stop", "before")
         session.wait(

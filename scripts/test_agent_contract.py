@@ -123,10 +123,7 @@ def mcp_session(report, session, mcp):
     report.check("MCP lists its tools")
 
     wanted = {
-        "image": "base",
         "name": "agent",
-        "entrypoint": "/bin/sh",
-        "command": ["-c", "exec sleep 3600"],
         "user": "0:0",
         "memory_mib": 128,
         "writable_mib": 64,
@@ -137,6 +134,10 @@ def mcp_session(report, session, mcp):
     again = mcp.answer("sandbox_run", **wanted, request_id=request)
     assert again["id"] == started["id"], (started, again)
     report.check("MCP runs a sandbox once for a request ID")
+    report.check(
+        "MCP starts a sandbox to work in without an image or a command, and lets it sleep",
+        started["sleep_after_ms"] == 30 * 60 * 1000,
+    )
 
     echoed = mcp.answer(
         "sandbox_exec", sandbox="agent", command=["/bin/busybox", "echo", "hi"]
@@ -196,6 +197,19 @@ def mcp_session(report, session, mcp):
     report.check(
         "MCP forks a running sandbox and keeps it running",
         mcp.answer("fs_read", sandbox="agent", path="/work/plan.txt")["end"],
+    )
+
+    refused, _ = mcp.call("image_commit", sandbox="agent", name="base")
+    assert refused["failure"] == "permission_denied", refused
+    made = mcp.answer("image_commit", sandbox="agent", name="agent-plan")
+    assert made in [{"image": image["image"]} for image in mcp.answer("image_list")]
+    size = {"memory_mib": 128, "writable_mib": 64}
+    mcp.answer("sandbox_run", image="agent-plan", name="planned", **size)
+    read = mcp.answer("fs_read", sandbox="planned", path="/work/plan.txt")
+    mcp.answer("sandbox_remove", sandbox="planned")
+    report.check(
+        "MCP makes an image of a sandbox under its own prefix, and starts others from it",
+        read["content"] == "first",
     )
 
     mcp.answer("checkpoint_remove", checkpoint=captured["id"])
@@ -395,7 +409,7 @@ def main():
         )
 
         with (report.directory / "mcp.log").open("wb") as log:
-            mcp = Mcp(session, log)
+            mcp = Mcp(session, log, "--image", "base", "--sleep-after", "30m")
         report.defer(mcp.process.kill)
         mcp_session(report, session, mcp)
         mcp.close()

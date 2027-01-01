@@ -1,0 +1,29 @@
+# A service that books seats, with three replicas that all take requests and agree
+# through the `booking` ledger, which none of them claims.
+#
+# capsid build . -t booking
+# capsid ledger create booking
+# capsid network create hall --service booking:8080
+# capsid deploy booking.toml
+name = "booking"
+kind = "service"
+image = "booking"
+replicas = 3
+restart = "on_failure"
+egress = "none"
+argv = ["/booking"]
+ledgers = [{ name = "booking", access = "append" }]
+
+[resources]
+vcpus = 1
+memory_mib = 128
+writable_mib = 64
+
+[readiness]
+kind = "http"
+port = 8080
+path = "/health"
+
+[private_network]
+network = "hall"
+provide = ["booking:8080"]

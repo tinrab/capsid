@@ -1,15 +1,30 @@
 ---
-title: Scrape many web pages with Python
+title: Scrape many web pages in parallel with Python
 description: Fetch and parse web pages in parallel with Python, each in a VM of its own that can reach the internet but not your private network.
 ---
 
 In this guide, you write a Python function that fetches a web page and reads its title, and run it on many pages at once.
-Each call gets a new VM, so a page that crashes the parser fails only its own call.
-No page can make the scraper connect to your private network.
+The program is as long as a scraper for a single page: you call the function with a list of addresses, and get the results in the same order.
+
+Capsid runs each call in a small VM of its own on your Linux host, and removes the VM afterwards.
+A page that crashes the parser, or that attacks it, therefore harms only its own call.
+No page can make the scraper connect to your private network either, since the VMs reach only public addresses.
+
+The function reads the HTML that the server sends.
+For pages that JavaScript builds in the browser, [run browsers](/docs/guides/crawl-websites-with-many-browsers) instead.
 
 ## Before you start
 
-You need the [Python SDK](/docs/guides/deploy-python-functions#install-the-sdk) and a daemon whose host has internet access.
+You need a Linux host with [Capsid](/docs/installation), internet access, and Python 3.12 or later.
+Run the commands there in a root shell, which `sudo -i` opens.
+
+Install Capsid's Python package in a virtual environment:
+
+```sh
+python3 -m venv venv
+. venv/bin/activate
+pip install capsidpy
+```
 
 ## Write the scraper
 
@@ -51,11 +66,18 @@ if __name__ == "__main__":
             print(result)
 ```
 
-- `pip` installs the packages into the sandbox's image.
+`@app.function` makes `scrape` a [function](/docs/concepts/functions) that Capsid can run, with these options:
+
+- `pip` installs the packages into the image that the VMs start from.
   Your machine doesn't have them, so the function imports them inside its body.
 - `egress="public"` allows public addresses and blocks private ones.
+  Without it, a VM reaches nothing.
 - `timeout` and `retries` apply to each call, and a retry gets a new VM.
-- `max_sandboxes=4` runs up to four calls at once.
+- `max_sandboxes=4` runs up to four VMs at once, and the other calls wait.
+  Raise it for more pages at the same time, up to 256, as far as your host's memory and the patience of the websites allow.
+
+`scrape.map(urls)` calls the function once for each address, in the VMs.
+Everything else runs in your own program.
 
 ## Run the scraper
 
@@ -91,9 +113,28 @@ for url, result in zip(urls, scrape.map(urls, return_exceptions=True)):
         print(result)
 ```
 
-## Start faster
+## Scrape thousands of pages
 
-If you make many calls, keep some VMs started:
+`map` takes as many addresses as you like, so read them from a file, and write each result as soon as it's there:
+
+```python
+import json
+from pathlib import Path
+
+if __name__ == "__main__":
+    urls = Path("urls.txt").read_text().split()
+    with app.run(), open("pages.jsonl", "a") as pages:
+        for page in scrape.map(urls, order=False, return_exceptions=True):
+            if isinstance(page, Exception):
+                print("failed:", page)
+            else:
+                print(json.dumps(page), file=pages, flush=True)
+```
+
+The addresses that aren't in `pages.jsonl` at the end are those that failed.
+
+Each call waits for its VM to start.
+To shorten that, keep some VMs started:
 
 ```python
 @app.function(image=..., egress="public", max_sandboxes=4, warm=4)
@@ -102,6 +143,7 @@ def scrape(url):
 ```
 
 Each VM still takes only one call, and Capsid starts another in its place.
+With `reuse=True`, a VM takes one page after another, which is faster still, but then a page that takes over the parser can see and change what comes after it.
 
 ## Call it in other ways
 
@@ -114,7 +156,22 @@ with app.run():
     print(page["title"], call.get()["title"])
 ```
 
-To let other programs call the scraper, replace `app.run()` with `app.deploy()`, as in [Deploy Python functions](/docs/guides/deploy-python-functions).
+`app.run()` keeps the function only for as long as the block runs.
+To let other programs call it at any time, deploy it instead:
+
+```python
+if __name__ == "__main__":
+    app.deploy()
+```
+
+Any program on the host can then look it up by name:
+
+```python
+import capsidpy
+
+scrape = capsidpy.Function.lookup("scraper", "scrape")
+print(scrape.remote("https://example.com"))
+```
 
 ## Clean up
 
@@ -129,6 +186,6 @@ The image with the packages stays, so that later runs start quickly.
 
 ## Next
 
-- [Crawl websites with a swarm of browsers](/docs/guides/crawl-with-a-browser-swarm) loads pages that need JavaScript.
+- [Crawl websites with many browsers at once](/docs/guides/crawl-websites-with-many-browsers) loads pages that need JavaScript.
 - [Schedule cron jobs](/docs/guides/schedule-cron-jobs#from-python) runs a function every night.
-- [Restrict outbound traffic](/docs/guides/restrict-outbound-traffic) limits a sandbox to the sites you name.
+- [Restrict a sandbox's internet access to a list of hosts](/docs/guides/restrict-outbound-traffic) limits a sandbox to the sites you name.

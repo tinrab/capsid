@@ -60,15 +60,6 @@ def running(name, session):
     return docker("inspect", "--format", "{{.State.Running}}", container) == {"true"}
 
 
-def image_loaded(manifest):
-    return (
-        subprocess.run(
-            ["docker", "image", "inspect", manifest], capture_output=True, check=False
-        ).returncode
-        == 0
-    )
-
-
 def observed(session, name):
     return session.inspect(name)["observed"]["kind"]
 
@@ -154,8 +145,7 @@ def main():
             return session.execute("run", *selected, *argv, expected=expected)
 
         session.start()
-        session.command("pull", "--runtime", args.runtime, IMAGE, timeout=600)
-        report.check("an image pulls for the runtime")
+        session.command("pull", IMAGE, timeout=600)
 
         result = run(
             "--rm",
@@ -261,7 +251,7 @@ def main():
                 "rm /etc/motd; rm -r /etc/apk; mkdir /etc/apk; echo new > /etc/apk/only",
             )
             look = "cat /kept.txt; ls /etc/apk; test -e /etc/motd || echo gone"
-            session.command("commit", "--runtime", "gvisor", "web", "committed")
+            session.command("commit", "web", "committed")
             result = session.execute(
                 "run",
                 "--rm",
@@ -310,20 +300,6 @@ def main():
         )
         report.check("removal deletes the instance and its files")
 
-        manifest = session.json("image", "inspect", IMAGE)
-        manifest = manifest["preparation"]["state"]["image"]["manifest"]
-        session.command("image", "prune", "--all")
-        session.stop_daemon()
-        session.start()
-        if gvisor:
-            unpacked = session.root / "gvisor-images"
-            session.wait(
-                lambda: not any(entry.is_dir() for entry in unpacked.iterdir()),
-                timeout=60,
-            )
-        else:
-            session.wait(lambda: not image_loaded(manifest), timeout=60)
-        report.check("pruned images leave the runtime")
         report.succeed()
 
 

@@ -100,6 +100,14 @@ These things can prevent that:
 | A volume was written to while the sandbox slept | The same, because the memory no longer matches the volume. |
 | The project has no quota left                   | The sandbox stays asleep, and the caller gets the refusal. |
 
+### Sleep before a reboot
+
+When a host [shuts down](/docs/architecture/failures#a-host-restarts), the leader puts its sandboxes to sleep in the same way, whether or not they're idle and have `--sleep-after`.
+Such a sleep doesn't count against the project's quota, and neither does the wake after the boot, since the sandbox never asked for either.
+The leader wakes the sandboxes when the worker reports again.
+
+If the host loses power before the checkpoint is complete, or can't restore it, the sandbox counts as `interrupted`, and its restart policy decides.
+
 ### Published ports of a sleeping sandbox
 
 A sandbox's supervisor holds its published ports, and a sleeping sandbox has no supervisor.

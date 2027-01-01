@@ -3,37 +3,41 @@ title: The segment log
 description: How a ledger's entries are kept on up to three workers, how an append is acknowledged, and how a ledger moves when a worker is lost or drained.
 ---
 
-A [ledger](/docs/concepts/ledgers) is a segment log: one **sequencer** that numbers entries, and up to three **replicas** that store them.
+Each [shard](/docs/concepts/ledgers#shards) of a ledger is a segment log: one **sequencer** that numbers entries, and up to three **replicas** that store them.
+Most ledgers have one shard, and this page says "ledger" where it makes no difference.
 The leader picks both, and moves them when a worker is lost or drained.
 An append is answered once a majority of the replicas have synced it, and every later sequencer finds it.
 A **generation**, a number that only grows, keeps an old sequencer from writing after a move.
 
 ## Where the entries are
 
-Each ledger has up to three replicas, on different workers.
+Each shard has up to three replicas, on different workers.
 The sequencer runs on the first of them.
 A worker that other workers can't reach, one with `--control-only`, keeps no replicas, since sandboxes elsewhere couldn't call its sequencer.
-`capsid ledger inspect NAME` lists them under `replicas`, and the worker under `sequencer`.
+`capsid ledger shards NAME` lists them for each shard under `replicas`, and the worker under `sequencer`.
 
-A replica keeps its copy under the worker's state directory, in `ledgers/ID/`:
+A replica keeps its copy under the worker's state directory, in `ledgers/ID/`, where the ID is the shard's:
 
 - `chunks/`: append-only files of about 8 MiB.
-  Each is a run of records with a length, a CRC32 checksum, the entry's index, the generation that wrote it, and the entry's bytes, encrypted.
-- `state.json`: the newest generation the replica accepted, its [log generation](#generations), its commit index, up to which entries are acknowledged, and its trim point, up to which they were dropped.
+  Each is a run of records with a length, a CRC32 checksum, the entry's index, the generation that wrote it, the last index that was synced when the record was written, and the entry's bytes, encrypted.
+- `state.json`: the newest generation the replica accepted, its [log generation](#generations), its commit index, up to which entries are acknowledged, its trim point, up to which they were dropped, and whether the replica is [damaged](#damaged-replicas).
 - `snapshots/`: the snapshots the ledger keeps, one file each, encrypted; `state.json` lists them, oldest first.
 
-When a replica opens, it reads all its chunks.
-At the first record whose checksum fails, it cuts the chunk and deletes the ones after it.
-An entry that it answered for was synced before it answered, so after a crash a cut removes only what nobody was told about.
+When a replica opens, it reads all its chunks, and syncs them, since what it reads may be in memory only.
+At the first record whose checksum fails, it has to tell a write that a crash cut short from a disk that lost data.
+A record after the bad one, or `state.json`, may show that the bad one had been synced.
+If so, the replica is damaged.
+If not, nobody was told about the entry, and the replica cuts its log there.
 
 ### Encryption
 
 Each ledger has a data key of its own, which the leader makes when a worker first asks for it.
-The leader keeps it in the database, encrypted by the project's key, and gives it only to a worker that keeps a replica.
+The leader keeps it in the database, encrypted by the project's key.
+From it and the shard's ID, the leader derives a key for each shard with HKDF-SHA256, and gives that one only to a worker that keeps a replica of the shard.
 The worker holds the key in memory, never on disk.
 So while the keyring is sealed, a worker that restarts can't open its replicas: no sequencer starts there, and its replicas take no appends until the keyring is unsealed.
 
-The worker derives two keys from it with HKDF-SHA256.
+The worker derives two more keys from it, one for entries and one for snapshots.
 Each entry is sealed with AES-256-GCM-SIV, its nonce made of the entry's index and generation and both bound into the tag, so an entry read at another position fails.
 GCM-SIV keeps the contents hidden even if one position is ever written twice, where GCM would expose its authentication key.
 A snapshot is encrypted with AES-256-CTR from a random counter block at the start of its file, so a part at any offset can be decrypted without the rest.
@@ -59,8 +63,8 @@ sequenceDiagram
   participant B as Replica B
   participant C as Replica C
   S->>Seq: append, with epoch and request ID
-  Seq->>Seq: check the claim and the window of recent writes
-  Seq->>Seq: number the entries, write and sync its copy
+  Seq->>Seq: look for an earlier try, then check the claim
+  Seq->>Seq: number the entry, write and sync its copy
   par to every other replica
     Seq->>B: entries after prev, at the generation
     B->>B: write and sync
@@ -71,11 +75,11 @@ sequenceDiagram
     Seq->>C: entries from C's commit index
   end
   Note over Seq,B: two of three have them
-  Seq-->>S: first and last index
+  Seq-->>S: index
 ```
 
-1. The sequencer gives the entries the next indexes, writes them to its own replica, and syncs it.
-2. It sends them to each other replica in order, each batch with the position of the entry before it, `prev`.
+1. The sequencer gives the entry the next index, writes it to its own replica, and syncs it.
+2. It sends entries to each other replica in order, each batch with the position of the entry before it, `prev`.
    A replica that holds a different entry at `prev`, or ends before it, answers that it diverged, and the sequencer sends again from an earlier point.
 3. The append is acknowledged once a majority of the replicas hold it: 1 of 1, 2 of 2, or 2 of 3.
 
@@ -83,7 +87,8 @@ The commit index, up to which entries are acknowledged, reaches the replicas wit
 A read returns only committed entries, so no reader sees an entry that a later sequencer could drop.
 
 If no majority holds an append within 30 seconds, the call fails.
-The entries may or may not stay, as with any append whose answer was lost.
+The entry may or may not stay, as with any append whose answer was lost.
+From the moment the entry is on the sequencer's own disk, every failure says so, with `done` set to `unknown`.
 
 ## Generations
 
@@ -120,13 +125,16 @@ sequenceDiagram
 1. The new sequencer asks every replica, and every worker in `previous`, the replica set before the change, to accept the new generation.
    Accepting it means a replica refuses the old sequencer from then on, so the old one can never again reach a majority.
 2. Once it has answers from a majority of the replicas and of `previous`, it waits up to 250 milliseconds more for the rest, since a replica that answers late can hold a longer log.
-3. It adopts the log with the greatest log generation, and among those the one with the most entries.
-   It copies what its own replica lacks, and sends the others what they lack, from each one's commit index.
+3. It adopts the log with the greatest log generation, and among those the one with the most entries, from the replicas that aren't damaged.
+   If that log ends before the last entry that the leader has heard of, it [stops](#when-entries-are-missing) and changes nothing.
+4. It copies what its own replica lacks, and sends the others what they lack, from each one's commit index.
    An empty append at the adopted end cuts any longer suffix that an old generation left on the new sequencer's replica.
-4. It reports to the leader that it settled, with the index where the old log ended.
-   The leader closes the old segment there and opens the new one; `capsid ledger inspect` lists them under `segments`.
-5. Once its route says the leader recorded the settlement, it takes calls.
+5. It reports to the leader that it settled, with the index where the old log ended.
+   The leader closes the old segment there and opens the new one; `capsid ledger shards` lists them under `segments`.
+6. Once its route says the leader recorded the settlement, it takes calls, and tells the replicas its commit index.
    Until then, a call gets `503 busy`, which the SDK retries.
+
+The commit index waits for the leader because a claim that comes before that still asks `previous`, and may adopt a log without the entries that this one counted as acknowledged.
 
 ### Why nothing acknowledged is lost
 
@@ -134,10 +142,42 @@ An entry acknowledged at generation g is on a majority of g's replicas, all at l
 A later claim reaches a majority of the same replicas, or of `previous` while a change is unsettled, so it meets at least one replica that holds the entry at log generation g or newer.
 A newer log generation was given only to replicas that held a whole adopted log, which held the entry.
 
+That holds as long as disks keep what they synced, so a claim also needs enough undamaged replicas that one of them must have each entry: two of three, or one of two.
+With fewer, it can't tell what was acknowledged, and stops.
+
 Two simpler rules would lose entries.
 If a claim compared the generation of the last entry, it could prefer entries that an old generation left behind to ones that a later generation served.
 If it compared only the last index, it could prefer a longer log whose end wasn't acknowledged to a shorter one that was.
-The simulation in the crate's tests runs random crashes, lost messages, and changes of replicas, and fails under either rule.
+The simulation in the crate's tests runs random crashes, lost messages, damaged disks, and changes of replicas, and fails under either rule.
+
+## Damaged replicas
+
+A damaged replica keeps its files, and still accepts generations, so it helps to end an old sequencer.
+Its log doesn't count, neither in a claim nor toward the majority of an append.
+
+The sequencer repairs it where it is: it sends its own log, or its oldest snapshot and the entries after that, and the replica counts again once it holds everything that was acknowledged by then.
+Capsid records an event of kind `ledger_shard` that names the worker.
+Look at the disk of that worker, since a disk that lost one record may lose more.
+
+## When entries are missing
+
+A sequencer that finds acknowledged entries missing doesn't start, because its log would give their indexes to other entries.
+This happens when:
+
+- too few undamaged replicas answer to tell what was acknowledged;
+- the best log ends before an entry that the leader knows of, for example since disks came back from an old copy;
+- no replica has a whole copy of the newest snapshot.
+
+The shard is then stopped: calls get `503`, `capsid ledger shards` says why under `stopped`, and an event says the same.
+The sequencer looks again every few seconds, so a worker that comes back with the entries ends it.
+If they won't come back, accept the loss:
+
+```sh
+capsid ledger reopen NAME --shard NUMBER --yes
+```
+
+The ledger continues from the best log that is left.
+Programs that applied a missing entry have a state that the ledger no longer has, so restart them from its snapshot.
 
 ## The ledger on top
 
@@ -151,26 +191,89 @@ The segment log stores bytes, and the ledger layer on the sequencer reads and wr
 - **Retries.**
   The sequencer remembers each write by its writer's instance and its request ID for 60 seconds.
   A retry with the same content gets the first answer; one with other content is refused.
-  A new sequencer rebuilds this window from the entries of the last 60 seconds, so a retry after a failover is answered once too.
+  Older than that, a write that names the index it expects is compared with the entry there.
+  A new sequencer rebuilds the window from the entries of the last 60 seconds, so a retry after a failover is answered once too, and a trim leaves these entries.
 - **Limits.**
-  The sequencer refuses an append that would pass the ledger's `max_mib`, the project's `ledger_mib` quota, the profile's batch size or append rate, or a budget the ledger draws on that is used up.
+  The sequencer refuses an append that would pass the ledger's `max_mib`, the project's `ledger_mib` quota, the profile's size of an entry or its append rate, or a budget the ledger draws on that is used up.
+  A claim passes all of these but the rate, since only a holder can store a snapshot and make room.
 - **Snapshots and trims.**
   A snapshot is an application's bytes at a committed index.
-  The sequencer sends it to every replica in parts of up to 4 MiB, and answers once a majority holds it.
-  A replica whose log ends before the snapshot starts its log after it.
-  Each replica keeps the newest snapshots up to the ledger's `keep_snapshots` and deletes older ones.
+  The sequencer sends it to every replica in parts of up to 4 MiB, and answers once a majority of whole replicas holds it.
+  Only then does it count as one of the ledger's `keep_snapshots`, and only then do replicas delete older ones.
   A trim drops the entries through an index on each replica, but never past the oldest snapshot that replica keeps, so a reader can start from any kept snapshot.
+  A replica that lacks entries which the sequencer has trimmed gets the sequencer's oldest snapshot, and starts its log after the trim point.
+  If the ledger has [named readers](/docs/concepts/ledgers#follow-a-ledger), the sequencer first asks the leader for the lowest of their positions and trims no further, except that they hold at most the newest `hold_mib`.
+  While there is no leader, such a trim is refused, and the holder tries again later.
   A snapshot can name bucket objects.
   The controller keeps those unchanged until no kept snapshot names them, which it learns from the sequencer's reports.
+- **Many entries at once.**
+  Entries of one request for one shard are numbered in their order and written with one sync, and the rate limit counts them as one append.
+  A sandbox's worker sends one request to each worker that has a sequencer in question, for reads, tails, and appends, however many shards are meant.
 - **Forks.**
   A fork is a new ledger that the API fills from the source's sequencer.
-  It starts the fork's log with the source's newest snapshot at or below the fork's index, and copies the entries after it with their stamps.
+  For each shard that hasn't ended, it starts the fork's log with the source's newest snapshot at or below the fork's index, and copies the entries after it with their stamps.
   So each entry keeps its index, epoch, writer, and commit time.
   While it copies, the fork takes only the copy's calls and `tail`; an interrupted copy starts again from the fork's tail.
+  If the source is removed meanwhile, the fork fails and goes too.
   The copy ends with a release by the operator at the next epoch, so whoever writes first claims the fork.
 - **Reads.**
-  A read waits on the commit index, which is how `follow` sees new entries without polling.
-  A linearizable `tail` first confirms at a majority that the generation is still the newest.
+  A read with `wait_ms` waits on the commit index, so it sees a new entry at once.
+  A `tail` confirms at a majority that the generation is still the newest, and waits until every entry that it counts is committed.
+
+## Shards and their ends
+
+Workers learn of shards in two ways.
+The routes that a worker gets from the leader have the shards that it keeps replicas of.
+For ledgers that its sandboxes may use, it also asks the leader for the list of all shards, and then for what changed since the version that it has.
+It keeps the list on disk, so it can serve it to its sandboxes and find sequencers while there is no leader.
+How far each shard's log goes and how much it stores comes to the leader every 2 seconds and isn't in the list, so an append wakes no worker.
+
+A split has to be safe although the program that does it can stop at any point.
+The end of a shard is an entry, so it takes effect once a majority of the replicas have it, and every later sequencer finds it.
+The sequencers check three rules:
+
+- An end names only shards that were created with this one as their parent, at the epoch of the claim that writes the end.
+- A successor takes no entry before its sequencer has asked the parent's sequencer, and found it ended with this shard among its successors.
+  So there's no moment when a parent and its successor both take writes.
+- A successor doesn't end before it has a snapshot of its own.
+
+The leader removes a shard that ended once nobody needs it: when each successor has a snapshot of its own, which includes what the parent had.
+It waits an hour more, for a named reader that hasn't read the shard up to a day, and with [backups of the cluster](/docs/architecture/storage#backups-of-the-whole-cluster) until one has those snapshots.
+It also removes shards that were created to follow another one that then ended without them, or that got a later epoch.
+After a restore of the controllers, it removes nothing until you accept the restored state.
+
+A test tries every order of splits, ends, snapshots, removals, and restores among four shards, and checks that no key is without its data and none has two shards that take writes.
+
+## Which replica of a service gets a shard
+
+For a ledger that a service binds with [`assign`](/docs/concepts/ledgers#divide-the-shards-among-replicas), the leader decides four times a second who holds and who follows each shard.
+The replicas that count are those that asked for their shards in the last 10 seconds and whose readiness check passes.
+A paused VM or a program that hangs doesn't ask, and an open request doesn't count, which is why a request waits for at most 3 seconds.
+
+| What happens                                     | What the leader does                                                                                                         |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| A holder stopped asking, or its worker is silent | Makes a follower the holder, or else the replica with the fewest shards                                                      |
+| A holder doesn't claim its shard for 10 seconds  | Gives the shard to another replica, and that one gets no others while there is a choice                                      |
+| A replica is to stop                             | Picks a new holder for each of its shards. It becomes the holder once it has the entries, and the old one is told to release |
+| One replica has at least two shards more         | Moves shards the same way, but none while an update runs                                                                     |
+| A shard ended                                    | Gives its successors the same holder and followers, or, as the holder, whoever claimed them                                  |
+| The leader itself is new                         | Waits 10 seconds for each replica to ask before it takes anything away                                                       |
+
+At most eight shards of a ledger move at a time, since each new holder first loads the state of its shard.
+
+Followers are on other workers than the holder and in other zones, by the label `zone` of their nodes, as far as there are some.
+A new holder waits up to 5 seconds for the release of the old one, and then claims without it.
+
+A named reader can have `assign` too.
+It has a list of its own and no claims, so whoever should have a shard has it at once.
+A successor joins the list once the reader's position is past the end of the shard before it.
+
+A worker counts as silent after 6 seconds, the same time after which its sequencers move.
+A stop waits until the replica has no shards left, for up to `handover_ms`, or 30 seconds if that is 0.
+In an update, the leader takes them away once the new replica serves and has asked for its own, and calls to the service's name move after that.
+
+None of this has to be right for the data to be.
+The list says who should claim, and the shard's sequencer refuses everyone else.
 
 ## When a worker is lost
 
@@ -185,9 +288,9 @@ Once the sequencer's worker has been silent for 6 seconds, the leader moves the 
 In the test suite for clusters, an append loop resumed about 6 seconds after the sequencer's worker was killed.
 
 A ledger moves only while a majority of its replicas, and of `previous`, are reachable.
-Until then it stays where it is, and `capsid ledger inspect` says why under `waiting`.
+Until then it stays where it is, and `capsid ledger shards` says why under `waiting`.
 
-Each move is an event of kind `ledger`, with a reason:
+Each move is an event of kind `ledger_shard`, with a reason:
 
 | Reason     | When                                                                 |
 | ---------- | -------------------------------------------------------------------- |
@@ -205,8 +308,19 @@ A draining replica leaves even when no other worker can take its place.
 The two replicas that are left lose no acknowledged entry when one worker is lost, but appends then stop until it's back.
 
 `capsid cluster forget NODE` removes the worker from every ledger's replicas and `previous`.
-A majority of the rest still hold every acknowledged entry, because each entry reached a majority of all of them and at most this one is gone.
-The leader then picks a replacement.
+With three replicas, the two others still have every acknowledged entry between them, and the leader picks a replacement.
+
+If fewer than a majority is left, as after you forget two of three, the ledger continues from what they have, and an event says that its newest entries may be missing.
+Without `--yes`, `capsid cluster forget` lists these ledgers and changes nothing.
+
+If it was the last replica, the ledger is lost.
+With a [backup of the cluster](/docs/architecture/storage#backups-of-the-whole-cluster) that has it, the leader gives the ledger new workers and appends what the backup has: the newest snapshot at its index, and the entries after it.
+The ledger refuses calls until that's done.
+It then has the same IDs and indexes as before, up to the last entry of the backup.
+
+After a [restore of the controllers](/docs/architecture/failures#most-controllers-or-all-of-them), the leader may know an old set of replicas, since the ledger can have moved after the backup.
+Each worker says which ledgers it keeps and at which generation, and the leader takes over the newest.
+A ledger takes no calls until a majority of its replicas have confirmed that they know no newer one.
 
 A worker deletes a ledger's directory as soon as its routes no longer name it as a replica, or name the ledger as removed.
 
@@ -222,21 +336,21 @@ With three or more workers, no acknowledged entry is lost with any one of them.
 
 ## What isn't protected
 
-- A plain read or `tail` from an old sequencer that is cut off from the cluster can answer from what it last held.
+- A read from an old sequencer that is cut off from the cluster can answer from what it last held.
   The entries are right, but newer ones can be missing.
-  A linearizable `tail` can't.
+  A `tail` can't.
 - An append that was in flight when a sequencer was lost may or may not be in the ledger.
-  A retry with the same request ID within 60 seconds is answered once.
+  A retry with the same request ID within 60 seconds, or with `expect_next`, says which.
 - A holder that keeps running after it lost a claim gets its appends refused, but anything it did outside the ledger stays done.
 
 ## Where the code is
 
-| Crate                   | What it holds                                                                                                                                                              |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `capsid-segment-log`    | A replica's files and their crash order in `src/store/`, the sequencer, claims, and replicators in `src/sequencer/` with the simulation, the messages in `src/protocol.rs` |
-| `capsid-quorum`         | The generations, majorities, claims, and requests that durables and ledgers share                                                                                          |
-| `capsid-ledger-storage` | A worker's ledgers in `src/ledgers/`, and claims, epochs, retries, limits, and snapshots in `src/sequencing.rs`                                                            |
-| `capsid-cluster`        | Calls to a sequencer from other workers and the connections between replicas, in `src/ledgers.rs`, and the operator's calls in `src/attachments/`                          |
-| `capsid-guest-gateway`  | The guest API's ledger routes in `src/gateway/ledgers.rs`, and the HTTP form that they share with the operator's API in `src/ledgers.rs`                                   |
-| `capsid-host`           | The encryption of entries and snapshots, in `src/secret/ledger.rs`                                                                                                         |
-| `capsid-store`          | In `src/controller/ledgers/`: sequencers, replicas, and failover in `segments.rs`, the routes that workers get in `routes.rs`, and the keys in `keys.rs`                   |
+| Crate                   | What it holds                                                                                                                                                                                                                                           |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capsid-segment-log`    | A replica's files and their crash order in `src/store/`, the sequencer, claims, and replicators in `src/sequencer/` with a simulation of crashes, the messages in `src/protocol.rs`                                                                     |
+| `capsid-quorum`         | The generations, majorities, claims, and requests that durables and ledgers share                                                                                                                                                                       |
+| `capsid-ledger-storage` | A worker's ledgers in `src/ledgers/`, and claims, epochs, retries, limits, and snapshots in `src/sequencing/`, with a simulation of writers that race and retry                                                                                         |
+| `capsid-cluster`        | Calls to a sequencer from other workers and the connections between replicas, in `src/ledgers.rs`, and the operator's calls in `src/attachments/`                                                                                                       |
+| `capsid-guest-gateway`  | The guest API's ledger routes in `src/gateway/ledgers.rs` and `src/gateway/many_shards.rs`, and the HTTP form that they share with the operator's API in `src/ledgers.rs`                                                                               |
+| `capsid-host`           | The encryption of entries and snapshots, in `src/secret/ledger.rs`                                                                                                                                                                                      |
+| `capsid-store`          | In `src/controller/ledgers/`: sequencers, replicas, failover, and stopped ledgers in `segments.rs`, the routes that workers get in `routes.rs`, what goes after a split in `lineage/`, who gets which shard in `assignment/`, and the keys in `keys.rs` |

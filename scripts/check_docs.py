@@ -25,13 +25,16 @@ SKIPPED = {
     "fixtures",
     "target",
     "wip",
-    "capsid-oci-spec/tests/spec",
+    "crates/capsid-oci-spec/tests/spec",
 }
 # Inline links, angle-bracket inline links (`](<...>)`), and reference definitions.
 LINK = re.compile(r"\]\(<([^>\n]+)>\)|\]\(([^\s)<]+)\)|^\[[^\]\n]+\]:\s*([^\s]+)", re.M)
 # The `href` of a component such as `<Card>` in the documentation site's pages.
 HREF = re.compile(r"\bhref=\"([^\"]+)\"")
-SITE = REPO / "www/docs/content/docs"
+# A file that a page shows, with a path from the site's package.
+INCLUDE = re.compile(r"<include cwd[^>]*>\s*([^<\s]+)\s*</include>")
+PACKAGE = REPO / "www/docs"
+SITE = PACKAGE / "content/docs"
 SITE_ROUTE = "/docs"
 # The tabs whose index lists the pages of the sidebar.
 INDEXED = ("architecture", "guides", "reference")
@@ -84,6 +87,9 @@ def link_errors(source, pages):
     targets = [match[1] or match[2] or match[3] for match in LINK.finditer(text)]
     if source.suffix == ".mdx":
         targets += HREF.findall(text)
+        for included in INCLUDE.findall(text):
+            if not (PACKAGE / included).is_file():
+                yield f"missing {included}"
     for target in targets:
         parts = urlsplit(target)
         if source.suffix == ".mdx" and not parts.netloc and parts.path.startswith("/"):

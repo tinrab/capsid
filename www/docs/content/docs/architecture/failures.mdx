@@ -24,7 +24,7 @@ If a program ends, the [restart policy](/docs/architecture/workers#when-capsid-d
 The instance keeps its files and starts as a new attempt, after a delay that grows with each failure.
 Its memory is gone, and so is what it hadn't written to disk.
 
-If the DNS server, the egress proxy, or the private gateway of an instance dies, its supervisor ends the attempt, and the restart policy decides here too.
+If the network helper of an instance dies, which has the DNS server and both gateways, its supervisor ends the attempt, and the restart policy decides here too.
 
 If a supervisor dies, the worker stops its VM, since nothing watches the VM's lifetime and network rules any more.
 Nobody knows how the program ended, so the attempt ends as `unknown`.
@@ -57,10 +57,48 @@ In a cluster, use a [proxy](/docs/architecture/cluster-network#proxies-and-relay
 
 ## A host restarts
 
-All its VMs are gone.
+### Somebody reboots it
+
+You don't have to prepare a host for a reboot.
+When the daemon or worker starts, it asks systemd to run a command before the next shutdown.
+Systemd runs that command first, while the daemon, the network, and all sandboxes are still up, and waits for it:
+
+1. The command leaves a file in the state directory, and the worker's next report to the leader says that the host goes down.
+2. The leader marks the worker as `leaving`, and starts nothing there any more.
+   Edges and durables move to other workers, as in a [drain](/docs/guides/drain-or-replace-a-host).
+3. The leader puts to sleep what may have something in memory that only its user can make again: sandboxes that you started yourself, and replicas with `sleep_after_ms` or `standby = "always"`.
+   It starts with the highest priority, then takes the smallest first, three at a time.
+4. Everything else stops as it does with `capsid stop`: its `pre_stop` hook runs, its program gets its signal, and it has its grace period to end.
+   So does a sandbox that can't sleep.
+5. When nothing runs any more, or the time that `--shutdown-timeout` sets is over, the shutdown continues.
+   What isn't asleep by then is stopped.
+
+If no leader answers within 15 seconds, the host stops everything without it.
+
+The leader waits for the worker for 10 minutes beyond its shutdown.
+Until then, it doesn't count the worker as lost, but replicas without a volume may start elsewhere at once, because the old ones have certainly ended.
+
+After the boot, the sandboxes that were awake wake again automatically.
+One with `--sleep-after` stays asleep until somebody uses it.
+
+### It loses power
+
+The memory of everything that ran is gone.
 When the daemon or worker starts, it sees that the host has booted since, so it knows that none of the old attempts still runs.
-It cleans up and applies the restart policies.
 A sandbox with `--standby always` resumes from its last save, on this worker if it's back before another one takes over.
+Sandboxes that were asleep stay asleep.
+
+### What starts again
+
+An attempt that ended with its host is `interrupted`, after a reboot and after a power cut alike.
+The same goes for a sandbox whose sleep was cut off, or whose memory can't be restored after the boot.
+
+| What was interrupted                            | What happens                                            |
+| ----------------------------------------------- | ------------------------------------------------------- |
+| A replica of a service                          | It starts again, whatever its `restart` says            |
+| A sandbox with `on_failure` or `unless_stopped` | It starts again                                         |
+| A sandbox without a restart policy              | It stays stopped, since it may be a program to run once |
+| A job                                           | It runs again if it has `retry` and attempts left       |
 
 ## A worker disappears
 
@@ -77,23 +115,26 @@ The host may have lost power, or a switch may have failed while its VMs still ru
 
 What happens to an instance depends on what it is:
 
-| On the worker                                                     | What Capsid does without you                                                                                      |
-| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Replicas of services                                              | Waits, or starts replacements if the manifest sets `failover = "replace_unreachable"`                             |
-| The project's script host                                         | Starts a replacement replica, since it has that setting                                                           |
-| Jobs with `retry = "on_failure"`                                  | Starts the next attempt on another worker, if the job has attempts left                                           |
-| Function calls                                                    | Runs them again in other sandboxes, up to 10 times                                                                |
-| Sandboxes of a pool                                               | Starts others, and ends the claims there as `uncertain`                                                           |
-| Other jobs and sandboxes                                          | Waits                                                                                                             |
-| Services and jobs with a volume, or that write a shared workspace | Waits, whatever `failover` or `retry` is set to                                                                   |
-| Sleeping sandboxes with `--standby asleep`                        | Wakes each on the worker that has its [standby](/docs/architecture/moving-and-sleeping#standbys), at its next use |
-| Sandboxes with `--standby always`                                 | Resumes each from its last save, on the worker that has a copy                                                    |
-| Durables of script classes                                        | Moves their shards to script hosts on other workers                                                               |
-| Durable sandboxes with `storage_mib` and no volume                | Starts each key on another worker, at once if a request keeps it awake, or else at its next request               |
-| Ledgers                                                           | Moves their sequencers                                                                                            |
+| On the worker                                                    | What Capsid does without you                                                                                      |
+| ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Replicas of services                                             | Waits, or starts replacements if the manifest sets `failover = "replace_unreachable"`                             |
+| The project's script host                                        | Starts a replacement replica, since it has that setting                                                           |
+| Jobs with `retry = "on_failure"`                                 | Starts the next attempt on another worker, if the job has attempts left                                           |
+| Function calls                                                   | Runs them again in other sandboxes, up to 10 times                                                                |
+| Sandboxes of a pool                                              | Starts others, and ends the claims there as `uncertain`                                                           |
+| Other jobs and sandboxes                                         | Waits                                                                                                             |
+| Replicas with volumes that have `rebuild = true`                 | Waits, or starts them elsewhere with empty volumes if `failover` is `"replace_unreachable"`                       |
+| Services and jobs with another volume, or that write a workspace | Waits, whatever `failover` or `retry` is set to                                                                   |
+| Sleeping sandboxes with `--standby asleep`                       | Wakes each on the worker that has its [standby](/docs/architecture/moving-and-sleeping#standbys), at its next use |
+| Sandboxes with `--standby always`                                | Resumes each from its last save, on the worker that has a copy                                                    |
+| Durables of script classes                                       | Moves their shards to script hosts on other workers                                                               |
+| Durable sandboxes with `storage_mib` and no volume               | Starts each key on another worker, at once if a request keeps it awake, or else at its next request               |
+| Ledgers                                                          | Moves their sequencers                                                                                            |
+| Shards that Capsid assigned to a replica there                   | Gives them to replicas that follow them, after 6 seconds, whatever `failover` is set to                           |
 
 Waiting is the default for services because the old copy may still run.
 With `replace_unreachable`, you may have more replicas than you asked for until the worker is back and removes its own.
+A replica with `rebuild` volumes is an exception: it pauses 20 seconds after its worker last reached a controller, so it has stopped before another one starts under its number.
 A job with retries or a function call can run twice at the same time, for the same reason.
 That's fine for a web server, and wrong for a program that must run only once.
 
@@ -110,6 +151,14 @@ A retry of a ledger's append with the same request ID gets the first one's answe
 With replicas on only two workers, durables and ledgers wait until the worker returns or you forget it.
 The moves need most of the replicas to answer.
 [Durable storage](/docs/architecture/durable-storage) and [Ledgers](/docs/architecture/segment-log) describe them.
+
+If you forget most of the workers that kept a ledger or a shard, it continues from what is left, and an event says that its newest writes may be missing.
+If you forget the last one, it's lost: calls are refused until you remove the ledger or the durable class.
+Without `--yes`, `capsid cluster forget` lists both kinds.
+
+A disk that loses data without failing is a case of its own.
+A ledger's replica finds this out when it opens, and gets a new copy from the others.
+If too few of them are whole to tell which entries were acknowledged, the ledger [stops](/docs/architecture/segment-log#when-entries-are-missing) until you accept the loss with `capsid ledger reopen`.
 
 ### Leases
 
@@ -138,7 +187,7 @@ If a whole host is suspended for a minute, its VMs can run for a moment when it 
 
 <Callout type="warn">
 
-Don't restore the controllers from a [snapshot](/docs/guides/back-up-the-controllers) while a host that lost contact after the snapshot was taken is still running.
+Don't restore the controllers from a [snapshot](/docs/guides/back-up-a-cluster) while a host that lost contact after the snapshot was taken is still running.
 A snapshot from before the sandbox changed workers knows only the old one, and would give it a lease again.
 
 </Callout>
@@ -146,6 +195,7 @@ A snapshot from before the sandbox changed workers knows only the old one, and w
 ### When it isn't coming back
 
 Tell Capsid, with [`capsid cluster forget NODE --yes`](/docs/reference/cli/clusters#capsid-cluster-forget).
+Without `--yes`, the command lists what would be lost and changes nothing.
 
 <Callout type="warn">
 
@@ -163,8 +213,9 @@ After that:
 - sandboxes with a restart policy start again elsewhere;
 - sandboxes with `--standby always` resume from their last save;
 - sleeping sandboxes stay asleep, on the worker that has their [standby](/docs/architecture/moving-and-sleeping#standbys) or last save, and those with neither lose their memory;
-- volumes are restored from their newest backup, unless a standby brought them along;
-- other workers get copies of the replicas of durables and ledgers that were there.
+- volumes are restored from their newest backup whose files a controller has, unless a standby brought them along;
+- other workers get copies of the replicas of durables and ledgers and of the objects that were there;
+- a durable, a ledger, or an object that had its only copy there comes back from the newest [backup of the cluster in a bucket](/docs/guides/back-up-a-cluster), without later changes, and is lost if there is none.
 
 If the old host turns up again, it's refused.
 Wipe its state directory and join it as a new one.
@@ -234,19 +285,24 @@ Other hosts then refuse such a worker, but its VMs keep running.
 If enough controllers come back, everything continues without you.
 If they don't, one controller can take over the cluster alone, in one of two ways:
 
-|                       | [Rebuild](/docs/guides/recover-a-cluster#rebuild-from-one-controller) | [Restore](/docs/guides/back-up-the-controllers) |
-| --------------------- | --------------------------------------------------------------------- | ----------------------------------------------- |
-| Starts from           | The disk of a controller that's left                                  | A snapshot, with the seal file or shares        |
-| Where                 | On that controller                                                    | On any host                                     |
-| What you lose         | Changes of the last moments that never reached this controller        | Every change since the snapshot                 |
-| Changes that may stay | Ones that weren't agreed on yet, though a client may have been told   | None                                            |
+|                       | [Rebuild](/docs/guides/recover-a-cluster#rebuild-from-one-controller) | [Restore](/docs/guides/back-up-a-cluster)            |
+| --------------------- | --------------------------------------------------------------------- | ---------------------------------------------------- |
+| Starts from           | The disk of a controller that's left                                  | A backup or a snapshot, with the seal file or shares |
+| Where                 | On that controller                                                    | On any host                                          |
+| What you lose         | Changes of the last moments that never reached this controller        | Every change since the backup                        |
+| Changes that may stay | Ones that weren't agreed on yet, though a client may have been told   | None                                                 |
 
 After both, the workers connect automatically and tell the controller what they run.
 What only the controller has is lost, as after `capsid cluster forget`, and what only the worker has is stopped.
+No host deletes a file for being unknown to the controller until you run [`capsid cluster snapshot accept`](/docs/guides/back-up-a-cluster#accept-the-restore).
 
 - An instance that started again after the snapshot keeps running as it is now.
 - A volume that was created after the snapshot isn't in the cluster.
-  Its files stay on its worker, in case you restore a later snapshot.
+  Its files stay on its worker, also after you accept the restore.
+- Backups, ledgers, durables, datasets, images, and objects from after the snapshot aren't in the cluster either.
+  Their files stay until you accept the restore, in case you restore a later snapshot.
+- A ledger that moved to other workers after the snapshot has all its entries.
+  It takes calls once most of the workers that keep it have connected and said which copies are the newest.
 - An instance that moved to another worker after the snapshot is lost.
 - A replica that was started after the snapshot is stopped, and the service starts one if it needs it.
 - A host that joined after the snapshot has no [labels or taints](/docs/concepts/clusters) until you set them again, and one whose labels or taints changed has the old ones again.
@@ -259,8 +315,13 @@ Workers refuse a controller of an older era, and an older controller that meets 
 Its host can [join again](/docs/guides/recover-a-cluster#bring-the-other-controllers-back) with what runs there.
 Two groups that can't reach each other don't find out, so stop the old controllers first.
 
-Take snapshots regularly, and keep the seal file somewhere else.
-Without it, the secrets in a snapshot can't be opened.
+### All hosts are gone
+
+Then only [backups in a bucket](/docs/guides/back-up-a-cluster), or files that you copied somewhere else, bring the cluster back.
+You restore one on a new host, and give up all others with `capsid cluster snapshot accept --new-hosts`.
+The table in [Know what a backup has](/docs/guides/back-up-a-cluster#know-what-a-backup-has) lists what comes back, and what doesn't.
+
+Backups are encrypted, and without the seal file or enough shares nobody can open them, so keep it somewhere else.
 
 ## The network splits
 
@@ -269,7 +330,7 @@ Each side does what the sections above say about the hosts that it can't reach.
 - **A worker that can't reach the leader** has no leader, as in the table above, while the leader treats it as a worker that disappeared.
   Its instances keep running.
   Replicas with `replace_unreachable`, jobs with retries, and function calls may run on both sides.
-  Script durables and sandboxes with `--standby always` don't, because the old side has stopped before the new one starts.
+  Script durables, sandboxes with `--standby always`, and replicas with `rebuild` volumes don't, because the old side has stopped before the new one starts.
   A durable sandbox can run twice for a while, but only the new one can commit to its storage.
   A ledger's old sequencer can't answer an append, since most replicas follow the new one.
 - **A leader that can't reach most controllers** stops leading, and the other side elects one.

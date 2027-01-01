@@ -1,5 +1,5 @@
 import { CapsidError } from './errors.ts';
-import { deadline, sleep } from './time.ts';
+import { deadline, now, sleep } from './time.ts';
 
 const RETRY_INTERVAL = 0.5;
 
@@ -21,7 +21,7 @@ export async function retried<T>(
     try {
       return await send();
     } catch (error) {
-      if (!passes(error, statuses) || Date.now() >= end) {
+      if (!passes(error, statuses) || now() >= end) {
         throw error;
       }
     }

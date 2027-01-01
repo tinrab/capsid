@@ -96,9 +96,11 @@ capsid project restrict [OPTIONS]
 | `--sessions SESSIONS`                                   |                                                                                                                               |
 | `--networks NETWORKS`                                   |                                                                                                                               |
 | `--ledgers LEDGERS`                                     |                                                                                                                               |
+| `--ledger-shards LEDGER_SHARDS`                         | The shards of its ledgers together                                                                                            |
 | `--buckets BUCKETS`                                     |                                                                                                                               |
 | `--bucket-size SIZE`                                    | What buckets hold together, such as 500GiB                                                                                    |
 | `--secrets SECRETS`                                     |                                                                                                                               |
+| `--image-size SIZE`                                     | What images hold together, equal layers of a project once, such as 200GiB                                                     |
 | `--datasets DATASETS`                                   |                                                                                                                               |
 | `--dataset-size SIZE`                                   | What datasets hold together, such as 2TiB                                                                                     |
 | `--routes ROUTES`                                       |                                                                                                                               |
@@ -125,8 +127,8 @@ capsid project restrict [OPTIONS]
 **Rules**
 
 - `--budget` can't be used with `--clear-budgets`.
-- `--unset` takes these names: `vcpus`, `memory_mib`, `gpus`, `instances`, `disk_mib`, `snapshot_mib`, `sessions`, `networks`, `routes`, `api_keys`, `ledgers`, `buckets`, `bucket_mib`, `secrets`, `datasets`, `dataset_mib`, `log_mib`, `pools`, `functions`, `durable_classes`, `durable_mib`, `ledger_mib`, `scripts`, `workloads`, `job_groups`, `workspaces`, `tokens`, `projects`.
-- `--ceiling` takes these names: `instance_vcpus`, `instance_memory_mib`, `instance_writable_mib`, `instance_gpus`, `instance_priority`, `image_mib`, `dataset_mib`, `object_mib`, `workload_replicas`, `function_sandboxes`, `function_value_mib`, `function_warm`, `function_timeout_ms`, `function_setup_timeout_ms`, `function_idle_ms`, `function_steps`, `function_sleep_ms`, `job_timeout_ms`, `job_attempts`, `script_cpu_ms`, `script_memory_mib`, `script_wall_ms`, `script_subrequests`, `script_stream_ms`, `script_wait_until_ms`, `durable_shards`, `durable_storage_mib`, `durable_waiting`, `durable_alarm_ms`, `durable_sockets`, `ledger_storage_mib`, `ledger_batch_kib`, `ledger_append_rate`, `ledger_snapshot_mib`.
+- `--unset` takes these names: `vcpus`, `memory_mib`, `gpus`, `instances`, `disk_mib`, `snapshot_mib`, `sessions`, `networks`, `routes`, `api_keys`, `ledgers`, `ledger_shards`, `buckets`, `bucket_mib`, `secrets`, `image_mib`, `datasets`, `dataset_mib`, `log_mib`, `pools`, `functions`, `durable_classes`, `durable_mib`, `ledger_mib`, `scripts`, `workloads`, `job_groups`, `workspaces`, `tokens`, `projects`.
+- `--ceiling` takes these names: `instance_vcpus`, `instance_memory_mib`, `instance_writable_mib`, `instance_gpus`, `instance_priority`, `instance_lifetime_ms`, `image_mib`, `dataset_mib`, `object_mib`, `workload_replicas`, `function_sandboxes`, `function_value_mib`, `function_warm`, `function_timeout_ms`, `function_setup_timeout_ms`, `function_idle_ms`, `function_steps`, `function_sleep_ms`, `job_timeout_ms`, `job_attempts`, `script_cpu_ms`, `script_memory_mib`, `script_wall_ms`, `script_subrequests`, `script_stream_ms`, `script_wait_until_ms`, `durable_shards`, `durable_storage_mib`, `durable_waiting`, `durable_alarm_ms`, `durable_sockets`, `ledger_storage_mib`, `ledger_entry_kib`, `ledger_append_rate`, `ledger_snapshot_mib`.
 
 ### capsid project suspend
 
@@ -217,9 +219,11 @@ capsid profile put [OPTIONS] <NAME>
 | `--sessions SESSIONS`                                   |                                           |                                                                                                                                                            |
 | `--networks NETWORKS`                                   |                                           |                                                                                                                                                            |
 | `--ledgers LEDGERS`                                     |                                           |                                                                                                                                                            |
+| `--ledger-shards LEDGER_SHARDS`                         |                                           | The shards of its ledgers together                                                                                                                         |
 | `--buckets BUCKETS`                                     |                                           |                                                                                                                                                            |
 | `--bucket-size SIZE`                                    |                                           | What buckets hold together, such as 500GiB                                                                                                                 |
 | `--secrets SECRETS`                                     |                                           |                                                                                                                                                            |
+| `--image-size SIZE`                                     |                                           | What images hold together, equal layers of a project once, such as 200GiB                                                                                  |
 | `--datasets DATASETS`                                   |                                           |                                                                                                                                                            |
 | `--dataset-size SIZE`                                   |                                           | What datasets hold together, such as 2TiB                                                                                                                  |
 | `--routes ROUTES`                                       |                                           |                                                                                                                                                            |
@@ -264,9 +268,9 @@ capsid profile put [OPTIONS] <NAME>
 
 - `--budget` can't be used with `--clear-budgets`.
 - `--destination` can't be used with `--clear-destinations`.
-- `--unset` takes these names: `vcpus`, `memory_mib`, `gpus`, `instances`, `disk_mib`, `snapshot_mib`, `sessions`, `networks`, `routes`, `api_keys`, `ledgers`, `buckets`, `bucket_mib`, `secrets`, `datasets`, `dataset_mib`, `log_mib`, `pools`, `functions`, `durable_classes`, `durable_mib`, `ledger_mib`, `scripts`, `workloads`, `job_groups`, `workspaces`, `tokens`, `projects`.
-- `--ceiling` takes these names: `instance_vcpus`, `instance_memory_mib`, `instance_writable_mib`, `instance_gpus`, `instance_priority`, `image_mib`, `dataset_mib`, `object_mib`, `workload_replicas`, `function_sandboxes`, `function_value_mib`, `function_warm`, `function_timeout_ms`, `function_setup_timeout_ms`, `function_idle_ms`, `function_steps`, `function_sleep_ms`, `job_timeout_ms`, `job_attempts`, `script_cpu_ms`, `script_memory_mib`, `script_wall_ms`, `script_subrequests`, `script_stream_ms`, `script_wait_until_ms`, `durable_shards`, `durable_storage_mib`, `durable_waiting`, `durable_alarm_ms`, `durable_sockets`, `ledger_storage_mib`, `ledger_batch_kib`, `ledger_append_rate`, `ledger_snapshot_mib`.
-- `--default` takes these names: `instance_vcpus`, `instance_memory_mib`, `instance_writable_mib`, `instance_gpus`, `instance_priority`, `image_mib`, `dataset_mib`, `object_mib`, `workload_replicas`, `function_sandboxes`, `function_value_mib`, `function_warm`, `function_timeout_ms`, `function_setup_timeout_ms`, `function_idle_ms`, `function_steps`, `function_sleep_ms`, `job_timeout_ms`, `job_attempts`, `script_cpu_ms`, `script_memory_mib`, `script_wall_ms`, `script_subrequests`, `script_stream_ms`, `script_wait_until_ms`, `durable_shards`, `durable_storage_mib`, `durable_waiting`, `durable_alarm_ms`, `durable_sockets`, `ledger_storage_mib`, `ledger_batch_kib`, `ledger_append_rate`, `ledger_snapshot_mib`.
+- `--unset` takes these names: `vcpus`, `memory_mib`, `gpus`, `instances`, `disk_mib`, `snapshot_mib`, `sessions`, `networks`, `routes`, `api_keys`, `ledgers`, `ledger_shards`, `buckets`, `bucket_mib`, `secrets`, `image_mib`, `datasets`, `dataset_mib`, `log_mib`, `pools`, `functions`, `durable_classes`, `durable_mib`, `ledger_mib`, `scripts`, `workloads`, `job_groups`, `workspaces`, `tokens`, `projects`.
+- `--ceiling` takes these names: `instance_vcpus`, `instance_memory_mib`, `instance_writable_mib`, `instance_gpus`, `instance_priority`, `instance_lifetime_ms`, `image_mib`, `dataset_mib`, `object_mib`, `workload_replicas`, `function_sandboxes`, `function_value_mib`, `function_warm`, `function_timeout_ms`, `function_setup_timeout_ms`, `function_idle_ms`, `function_steps`, `function_sleep_ms`, `job_timeout_ms`, `job_attempts`, `script_cpu_ms`, `script_memory_mib`, `script_wall_ms`, `script_subrequests`, `script_stream_ms`, `script_wait_until_ms`, `durable_shards`, `durable_storage_mib`, `durable_waiting`, `durable_alarm_ms`, `durable_sockets`, `ledger_storage_mib`, `ledger_entry_kib`, `ledger_append_rate`, `ledger_snapshot_mib`.
+- `--default` takes these names: `instance_vcpus`, `instance_memory_mib`, `instance_writable_mib`, `instance_gpus`, `instance_priority`, `instance_lifetime_ms`, `image_mib`, `dataset_mib`, `object_mib`, `workload_replicas`, `function_sandboxes`, `function_value_mib`, `function_warm`, `function_timeout_ms`, `function_setup_timeout_ms`, `function_idle_ms`, `function_steps`, `function_sleep_ms`, `job_timeout_ms`, `job_attempts`, `script_cpu_ms`, `script_memory_mib`, `script_wall_ms`, `script_subrequests`, `script_stream_ms`, `script_wait_until_ms`, `durable_shards`, `durable_storage_mib`, `durable_waiting`, `durable_alarm_ms`, `durable_sockets`, `ledger_storage_mib`, `ledger_entry_kib`, `ledger_append_rate`, `ledger_snapshot_mib`.
 
 ### capsid profile rm
 
@@ -373,7 +377,7 @@ capsid events [OPTIONS]
 
 **Rules**
 
-- `--kind` takes these names: `instance`, `workload`, `job_run`, `run`, `volume`, `checkpoint`, `backup`, `workspace`, `durable`, `durable_shard`, `ledger`, `job_group`, `function`, `script_version`, `pool`, `route`, `gpu`, `budget`, `admission`, `object`, `fault`.
+- `--kind` takes these names: `instance`, `workload`, `job_run`, `run`, `volume`, `checkpoint`, `backup`, `cluster_backup`, `workspace`, `durable`, `durable_shard`, `ledger`, `ledger_shard`, `job_group`, `function`, `script_version`, `pool`, `route`, `gpu`, `budget`, `admission`, `object`, `fault`.
 
 ## capsid log-sink
 
@@ -490,7 +494,7 @@ capsid token create [OPTIONS] <NAME>
 **Rules**
 
 - `--server` can't be used with `--url`.
-- `--on` takes these names: `cluster`, `project`, `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `hook`, `kind`, `object`, `volume`, `backup`, `checkpoint`, `image`, `artifact`, `bundle`, `network`, `route`, `api_key`, `ledger`, `bucket`, `dataset`, `workspace`, `secret`, `kms`, `ca`, `egress`, `fault`, `token`, `oidc`, `session`, `access`, `role`, `activity`, `usage`, `metrics`, `profile`, `restriction`.
+- `--on` takes these names: `cluster`, `project`, `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `hook`, `kind`, `object`, `volume`, `backup`, `checkpoint`, `image`, `bundle`, `network`, `route`, `api_key`, `ledger`, `bucket`, `dataset`, `workspace`, `secret`, `kms`, `ca`, `egress`, `fault`, `token`, `oidc`, `session`, `access`, `role`, `activity`, `usage`, `metrics`, `profile`, `restriction`.
 
 ### capsid token ls
 
@@ -537,7 +541,7 @@ capsid access grant [OPTIONS] --to <TO> <ROLE>
 
 **Rules**
 
-- `--on` takes these names: `cluster`, `project`, `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `hook`, `kind`, `object`, `volume`, `backup`, `checkpoint`, `image`, `artifact`, `bundle`, `network`, `route`, `api_key`, `ledger`, `bucket`, `dataset`, `workspace`, `secret`, `kms`, `ca`, `egress`, `fault`, `token`, `oidc`, `session`, `access`, `role`, `activity`, `usage`, `metrics`, `profile`, `restriction`.
+- `--on` takes these names: `cluster`, `project`, `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `hook`, `kind`, `object`, `volume`, `backup`, `checkpoint`, `image`, `bundle`, `network`, `route`, `api_key`, `ledger`, `bucket`, `dataset`, `workspace`, `secret`, `kms`, `ca`, `egress`, `fault`, `token`, `oidc`, `session`, `access`, `role`, `activity`, `usage`, `metrics`, `profile`, `restriction`.
 
 ### capsid access revoke
 
@@ -554,7 +558,7 @@ capsid access revoke [OPTIONS] --from <FROM> <ROLE>
 
 **Rules**
 
-- `--on` takes these names: `cluster`, `project`, `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `hook`, `kind`, `object`, `volume`, `backup`, `checkpoint`, `image`, `artifact`, `bundle`, `network`, `route`, `api_key`, `ledger`, `bucket`, `dataset`, `workspace`, `secret`, `kms`, `ca`, `egress`, `fault`, `token`, `oidc`, `session`, `access`, `role`, `activity`, `usage`, `metrics`, `profile`, `restriction`.
+- `--on` takes these names: `cluster`, `project`, `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `hook`, `kind`, `object`, `volume`, `backup`, `checkpoint`, `image`, `bundle`, `network`, `route`, `api_key`, `ledger`, `bucket`, `dataset`, `workspace`, `secret`, `kms`, `ca`, `egress`, `fault`, `token`, `oidc`, `session`, `access`, `role`, `activity`, `usage`, `metrics`, `profile`, `restriction`.
 
 ### capsid access ls
 
@@ -572,7 +576,7 @@ capsid access ls [OPTIONS]
 **Rules**
 
 - `--on` can't be used with `--subject`.
-- `--on` takes these names: `cluster`, `project`, `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `hook`, `kind`, `object`, `volume`, `backup`, `checkpoint`, `image`, `artifact`, `bundle`, `network`, `route`, `api_key`, `ledger`, `bucket`, `dataset`, `workspace`, `secret`, `kms`, `ca`, `egress`, `fault`, `token`, `oidc`, `session`, `access`, `role`, `activity`, `usage`, `metrics`, `profile`, `restriction`.
+- `--on` takes these names: `cluster`, `project`, `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `hook`, `kind`, `object`, `volume`, `backup`, `checkpoint`, `image`, `bundle`, `network`, `route`, `api_key`, `ledger`, `bucket`, `dataset`, `workspace`, `secret`, `kms`, `ca`, `egress`, `fault`, `token`, `oidc`, `session`, `access`, `role`, `activity`, `usage`, `metrics`, `profile`, `restriction`.
 
 ## capsid role
 

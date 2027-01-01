@@ -63,9 +63,10 @@ The client waits 5 seconds longer than the code may take, then kills the driver,
 ## How a secret is typed
 
 The driver runs code that a model wrote, so it must not have the secrets.
-They are [files that only root can read](/docs/concepts/secrets-and-identity), and `capsid browser fill` doesn't involve the driver.
+They are [files that only root can read](/docs/concepts/secrets-and-identity), and `capsid browser fill` doesn't give them to the driver.
 
 The client, which runs as root, connects to Chromium itself and finds the field.
+Before that, it has the driver dismiss any open dialog, since nothing can connect to a page that waits for an answer.
 It checks that the field's frame is on the host that the secret is for, over HTTPS, and then types the value into that element.
 An element belongs to its document: if the page goes elsewhere between the check and the typing, the element is gone and nothing gets the value.
 
@@ -115,10 +116,10 @@ The script notices that and starts the next file, so a video never has a picture
 
 ## Where the code is
 
-| Where                          | What it holds                                                                                                              |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
-| `capsid/src/browser/`          | The commands, and the options of a launch                                                                                  |
-| `capsid/src/browser/image/`    | The Dockerfile, the script `start`, `driver.mjs`, `client.mjs`, and `relay.mjs`, which are built into the `capsid` program |
-| `sdk/python`, `sdk/typescript` | The same launch and calls. The Python SDK runs `capsid browser`, and the TypeScript SDK makes the launch itself            |
-| `capsid-screen`                | The page that shows a screen, and the client that takes pictures and sends input                                           |
-| `capsid-edge/src/screens.rs`   | Screens and DevTools at a [route](/docs/architecture/edge); `links.rs` checks the links to them                            |
+| Where                               | What it holds                                                                                                              |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `crates/capsid/src/browser/`        | The commands, and the options of a launch                                                                                  |
+| `crates/capsid/src/browser/image/`  | The Dockerfile, the script `start`, `driver.mjs`, `client.mjs`, and `relay.mjs`, which are built into the `capsid` program |
+| `sdk/python`, `sdk/typescript`      | The same launch and calls. The Python SDK runs `capsid browser`, and the TypeScript SDK makes the launch itself            |
+| `capsid-screen`                     | The page that shows a screen, and the client that takes pictures and sends input                                           |
+| `crates/capsid-edge/src/screens.rs` | Screens and DevTools at a [route](/docs/architecture/edge); `links.rs` checks the links to them                            |

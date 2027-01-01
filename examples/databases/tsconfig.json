@@ -8,6 +8,8 @@
     "lib": ["ES2023"],
     "types": ["node"],
     "verbatimModuleSyntax": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
     "erasableSyntaxOnly": true,
     "skipLibCheck": true
   }

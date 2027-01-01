@@ -3,18 +3,46 @@ title: Fill in a web form for every row of a CSV file
 description: Type the rows of a CSV file into a website, several at a time, from copies of one signed-in browser, and finish the rows that failed by hand.
 ---
 
-In this guide, you place an order in a web shop for each row of a CSV file.
-You sign in once, and each row gets a copy of the signed-in browser, so several run at the same time and no cart has two orders in it.
-A row that fails keeps its browser open at the step where it failed.
+In this guide, a Python program places an order in a web shop for each row of a CSV file.
+It signs in once in a Chromium browser, and each row gets a copy of that browser.
+Several rows run at the same time, and no cart has two orders in it.
+A row that fails keeps its browser open at the step where it failed, so that you can finish it by hand.
+
+The browsers run in sandboxes, which are small VMs that Capsid runs on a Linux host of yours.
+Capsid can save a running sandbox with its memory and start copies of it, which are signed in because the original was.
 
 The same program works for invoices, registrations, or any other site that has a form and no API.
 Check that the site's terms allow it.
 
 ## Before you start
 
-- The image of [the browser](/docs/guides/run-a-browser-for-an-agent#build-the-image), from `capsid browser build`.
-- 8 GiB of free memory on the host.
-- [The Python SDK](/docs/guides/deploy-python-functions#install-the-sdk), on a machine whose `capsid` command reaches the daemon.
+- A [host with Capsid](/docs/installation) that has KVM, or [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) and a daemon that runs as root.
+- The `capsid` command, there or [on your machine](/docs/guides/use-capsid-from-another-machine).
+- 40 GiB of free disk on the host to build the browser's image, and 8 GiB of free memory.
+- Python 3.12 or newer on the machine with the `capsid` command.
+
+Make a directory, and install Capsid's library for Python in a virtual environment there:
+
+```sh
+mkdir form-rows && cd form-rows
+python3 -m venv venv
+. venv/bin/activate
+pip install capsidpy
+```
+
+The library runs the `capsid` command, so your program can do what the command can.
+
+## Build the browser's image
+
+An [image](/docs/concepts/images) is the files that a sandbox starts with.
+This command builds one named `browser`, with Chromium from Debian, a screen, and Playwright:
+
+```sh
+capsid browser build
+```
+
+It takes about 5 minutes.
+If `capsid image ls` lists `browser` already, skip it, and build it again every few weeks to get a newer Chromium.
 
 ## Get the rows
 
@@ -141,12 +169,13 @@ The code compares the cart with the row before it clicks **Finish**, and returns
 ## Place the orders
 
 Try it with one row in the file first.
-Then put the other rows back and run it again, which skips the row that is done.
-With all rows in one run, the output is:
+Then put the other rows back and run it again, which skips the row that is done:
 
 ```sh
 python3 orders.py
 ```
+
+With all rows in one run, the output is:
 
 ```txt
 1001 Total: $32.39
@@ -197,22 +226,54 @@ copy.run('await page.locator("input[type=file]").setInputFiles("/tmp/invoice.pdf
 ## Sign in to a real site
 
 The password of the practice shop is public, so it's in the program.
-For your own account, [store the password as a secret](/docs/guides/keep-a-browser-signed-in#let-the-agent-type-a-password) and type it with `browser.fill`, or sign in yourself on the browser's screen.
+Store the password of your own account as a [secret](/docs/concepts/secrets-and-identity), which Capsid keeps encrypted:
+
+```sh
+printf '%s' 'PASSWORD' | capsid secret put order-password
+```
+
+In `main`, start the browser with the secret, and name the one host at which the browser may type it.
+`fill` then types the password into the field, and your program never has it:
+
+```python
+browser = capsidpy.Browser.start(
+    "https://shop.example.com/login",
+    secrets={"PASSWORD": "order-password@shop.example.com"},
+)
+browser.run('await page.getByLabel("Email").fill("orders@example.com")')
+browser.fill("input[type=password]", "PASSWORD")
+browser.run('await page.keyboard.press("Enter"); await page.waitForURL("**/account")')
+```
+
+If the site asks for a code or a CAPTCHA, sign in yourself instead.
+The program prints the command that opens the browser's screen, and waits up to 10 minutes until you click **Done** there:
+
+```python
+browser = capsidpy.Browser.start("https://shop.example.com/login")
+print(f"sign in with: capsid screen {browser.name}", flush=True)
+if not browser.ask("Sign in to the shop, and then click Done.", timeout=600):
+    raise SystemExit("nobody signed in")
+```
 
 All copies share one session of the site.
 Some sites end a session that is used from several browsers at once; with these, set `BROWSERS` to 1.
 
 ## Clean up
 
-```sh
-rm orders.py orders.csv results.jsonl
-```
-
 The program removes its browser, the checkpoint, and the copies whose rows succeeded.
 If `order-1004` still runs, remove it with `capsid rm --force order-1004`.
+Then remove the image, unless you want to start other browsers, and the directory:
+
+```sh
+capsid image rm browser --yes
+deactivate
+cd .. && rm -r form-rows
+```
+
+If you stored a password, remove it with `capsid secret rm order-password`.
 
 ## Next
 
-- [Run a browser agent as a job](/docs/guides/run-a-browser-agent-as-a-job): when the steps differ from row to row, let a model find them.
+- [Run a browser-use agent as a job](/docs/guides/run-browser-use-as-a-job): when the steps differ from row to row, let a model find them.
 - [Send a browser's traffic through a proxy](/docs/guides/browse-through-a-proxy): use the address that the site knows.
 - [Browsers in the Python SDK](/docs/reference/python-sandboxes#browsers): everything that `Browser` can do.

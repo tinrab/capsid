@@ -1,0 +1,40 @@
+[package]
+name = "capsid-volume"
+description = "Named Capsid volumes: provisioning, backups, and moves between hosts."
+version = "0.1.0-alpha.7"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/capsid-volume"
+license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "volume", "backup", "storage"]
+categories = ["filesystem"]
+include.workspace = true
+
+[dependencies]
+capsid-artifact.workspace = true
+capsid-attempt.workspace = true
+capsid-core.workspace = true
+capsid-disk.workspace = true
+capsid-error.workspace = true
+capsid-fault.workspace = true
+capsid-host.workspace = true
+capsid-model.workspace = true
+capsid-placement.workspace = true
+capsid-protocol.workspace = true
+capsid-runtime.workspace = true
+capsid-task.workspace = true
+capsid-transfer.workspace = true
+capsid-worker-journal.workspace = true
+rustix = { workspace = true, features = ["fs", "process"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[dev-dependencies]
+capsid-model = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

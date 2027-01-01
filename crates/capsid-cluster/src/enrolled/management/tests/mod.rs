@@ -1,0 +1,160 @@
+use std::{fs, num::NonZeroU64, thread, time::Instant};
+
+use capsid_core::testing::Result;
+use capsid_host::StateRoot;
+use capsid_model::{
+    InstanceSpec, ObservedState, OperationKind, RequestId, RuntimeMode,
+    execution::Delivery,
+    management::Desired,
+    time::UnixMillis,
+    worker::{CleanupState, WorkerRecord},
+};
+use capsid_protocol::copy;
+use capsid_runtime::{Drivers, testing};
+use capsid_store::testing::{accept_execution, enrolled_journal, new_instance, small_spec, store};
+use capsid_worker::{Host, WorkerConfig};
+
+use super::*;
+use crate::enrolled::Enrolled;
+
+fn drivers() -> Drivers {
+    testing::drivers()
+}
+
+fn stopped(root: &StateRoot, drivers: Drivers) -> Result<(Worker, WorkerJournal, Delivery)> {
+    let worker = Worker::open(WorkerConfig::new(Host::new(
+        root.clone(),
+        RuntimeMode::Confined,
+        drivers,
+    )))?;
+    let (mut journal, session) = enrolled_journal(&root.worker_db())?;
+    let node = session.node;
+    let mut source = store()?;
+    let spec = InstanceSpec {
+        argv: vec!["/bin/false".to_owned()],
+        ..small_spec("managed")
+    };
+    let parent = source
+        .create_instance(new_instance(RequestId::new(), spec).on(node))?
+        .instance;
+    source.request_operation(
+        parent.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
+    source.observe_instance(
+        parent.id,
+        parent.attempt,
+        ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
+    )?;
+    let command = source.worker_command(node, None)?.ok_or("no command")?;
+    let delivery = Delivery { session, command };
+    accept_execution(&mut journal, &delivery)?;
+    journal.put_attempt(
+        &WorkerRecord {
+            instance: parent.id,
+            attempt: parent.attempt,
+            host_boot_id: capsid_host::boot_id()?,
+            supervisor: None,
+            observed: ObservedState::Stopped { outcome: None },
+            cleanup: CleanupState::TerminationConfirmed,
+        },
+        UnixMillis::now(),
+    )?;
+    Ok((worker, journal, delivery))
+}
+
+fn grant(journal: &mut WorkerJournal, delivery: &mut Delivery) -> Result<Intent> {
+    let now = UnixMillis::now();
+    let action = copy::Action::Download {
+        path: b"/tmp/result".to_vec(),
+    };
+    let intent = Intent {
+        id: AttemptId::new(),
+        instance: delivery.command.instance.id,
+        source_attempt: delivery.command.instance.attempt,
+        request_id: RequestId::new(),
+        action_digest: protocol::action_digest(&action)?,
+        created_at: now,
+        expires_at: now.after(300_000),
+        desired: Desired::Open,
+    };
+    delivery.command.sequence =
+        NonZeroU64::new(delivery.command.sequence.get() + 1).ok_or("zero sequence")?;
+    delivery.command.management.push(intent.clone());
+    accept_execution(journal, delivery)?;
+    Ok(intent)
+}
+
+fn request(intent: &Intent) -> copy::Request {
+    copy::Request {
+        version: capsid_protocol::VERSION,
+        attempt_id: intent.id,
+        request_id: intent.request_id,
+        action: copy::Action::Download {
+            path: b"/tmp/result".to_vec(),
+        },
+    }
+}
+
+#[test]
+fn test_lost_recovery_metadata_after_launch_marker_refuses_startup_without_releasing_ownership()
+-> Result {
+    let root = tempfile::tempdir()?;
+    let (worker, mut journal, mut delivery) =
+        stopped(&StateRoot::new(root.path().join("node")), drivers())?;
+    let intent = grant(&mut journal, &mut delivery)?;
+    journal.start_management(intent.id)?;
+    assert!(Enrolled::start(worker).is_err());
+    assert!(!Coordinator::fact(&journal, &intent)?.terminated());
+    assert!(journal.management_busy(intent.instance)?);
+    Ok(())
+}
+
+#[test]
+fn test_execution_artifacts_contradict_a_never_launched_grant_and_keep_the_disk_fenced() -> Result {
+    let root = tempfile::tempdir()?;
+    let (worker, mut journal, mut delivery) =
+        stopped(&StateRoot::new(root.path().join("node")), drivers())?;
+    let intent = grant(&mut journal, &mut delivery)?;
+    fs::create_dir(
+        root.path()
+            .join("node/attempts")
+            .join(intent.id.to_string()),
+    )?;
+    assert!(Enrolled::start(worker).is_err());
+    assert!(journal.management_busy(intent.instance)?);
+    assert!(!journal.management_started(intent.id)?);
+    Ok(())
+}
+
+#[test]
+fn test_cancelled_body_cannot_activate_a_pending_grant_and_source_close_releases_it() -> Result {
+    let root = tempfile::tempdir()?;
+    let (worker, mut journal, mut delivery) =
+        stopped(&StateRoot::new(root.path().join("node")), drivers())?;
+    let runtime = Enrolled::start(worker)?;
+    let intent = grant(&mut journal, &mut delivery)?;
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    assert!(
+        runtime
+            .management()
+            .acquire(intent.id, request(&intent), cancel)
+            .is_err()
+    );
+    assert!(!journal.management_started(intent.id)?);
+    delivery.command.sequence =
+        NonZeroU64::new(delivery.command.sequence.get() + 1).ok_or("zero sequence")?;
+    delivery.command.management[0].desired = Desired::Closed;
+    accept_execution(&mut journal, &delivery)?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !Coordinator::fact(&journal, &intent)?.released() {
+        assert!(Instant::now() < deadline, "source close did not converge");
+        thread::sleep(Duration::from_millis(20));
+    }
+    drop(runtime);
+    Ok(())
+}

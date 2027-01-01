@@ -1,12 +1,16 @@
 ---
 title: Use Capsid from another machine
-description: Run capsid on your machine against a host, over SSH, with a token, or through a route to the API.
+description: Manage a remote Capsid host from your own computer over SSH, give people and CI API tokens, or serve the API at a public HTTPS address.
 ---
 
-In this guide, you run `capsid` on your own machine, and it works on a host.
+After the installation, `capsid` works only on the host itself, as root.
+In this guide, you run `capsid` on your own machine, and it starts and manages sandboxes on the host.
+You also let other people and programs in, such as a CI job, without an account on the host.
+
 There are three ways to connect, and each needs only its own section:
 
 - **SSH**, if you can sign in to the host as root or with `sudo`.
+  It needs no change on the host.
 - **A token**, for people and programs that shouldn't have SSH access and can reach the host's network.
 - **A route**, for clients on the internet, with a certificate that everybody trusts.
 
@@ -39,7 +43,8 @@ Whoever connects this way is root in Capsid.
 
 ## Let people in with tokens
 
-A token works without an account on the host, and only for what its role allows.
+A **token** is a secret that stands for a person or a program.
+It works without an account on the host, and only for what its [role](/docs/concepts/access#roles) allows.
 For that, the daemon serves its API on the network, over TLS.
 
 In this example, `203.0.113.10` is the host's address for its clients, and `10.0.0.10` is its private address.
@@ -50,7 +55,8 @@ sudo capsid install --api-listen 203.0.113.10:7443
 sudo capsid cluster init --endpoint 10.0.0.10:7000
 ```
 
-- `capsid install` replaces the daemon's flags, so [pass the ones it had](/docs/guides/change-the-daemons-flags) too.
+- `capsid install` replaces the daemon's flags, so pass the ones it had too.
+  `systemctl cat capsid` shows them, and [Change the flags of the Capsid daemon](/docs/guides/change-the-daemons-flags) explains which you leave out.
 - `--api-listen` takes an IP address, and not `0.0.0.0`, because clients get this address in a file.
   Open port 7443 in the host's firewall for them.
 - `--endpoint` is where other hosts would reach this one if it becomes part of [a cluster](/docs/guides/add-workers).
@@ -64,7 +70,8 @@ With `127.0.0.1:7000`, no other host can join this one until you [rebuild the cl
 
 </Callout>
 
-`capsid cluster init` also stores the API's address in the cluster, and `capsid token create` takes it from there.
+`capsid cluster init` makes the host a cluster of one, with a certificate authority that signs the API's certificate.
+It also stores the API's address, and `capsid token create` takes it from there.
 If you change `--api-listen` later, run `capsid cluster init` again with the same `--endpoint`.
 
 Create a token for Ana, in a file:
@@ -73,7 +80,10 @@ Create a token for Ana, in a file:
 sudo capsid token create ana --credentials ana.json
 ```
 
+The file has the token, the address of the API, and the cluster's CA certificate, by which Ana's `capsid` knows that it talks to your host.
+
 The token has the role `member` in the project `default`, and lasts 90 days.
+A [project](/docs/concepts/projects) is a space with its own sandboxes, names, and limits, and a `member` can do everything in it.
 `--role`, `--on`, and `--ttl` [change that](/docs/reference/cli/projects-and-access#capsid-token-create).
 
 The file belongs to root, since you ran the command with `sudo`.
@@ -92,17 +102,31 @@ The context keeps its own copy of the credentials, so Ana can remove `ana.json`.
 
 ## Connect through a route
 
-If the host is an edge that [serves HTTPS](/docs/guides/serve-routes-over-https), a route can lead to the API.
+A **route** leads the requests for a host name to something in Capsid, and it can lead to the API.
 Clients then need neither the host's address nor the cluster's own CA certificate.
-Point the DNS name `capsid.example.com` at the edge, and run these on the host:
+The host becomes an **edge**, which accepts these requests on port 443, with a certificate from Let's Encrypt.
+
+Point the DNS name `capsid.example.com` at the host's public address, open port 443, and run these on the host:
 
 ```sh
+sudo capsid install --edge 0.0.0.0:443 --edge-acme
+sudo capsid certificate acme put \
+  --directory https://acme-v02.api.letsencrypt.org/directory \
+  --contact ops@example.com --agree-terms
 sudo capsid route put api --api --access public --host capsid.example.com
-sudo capsid token create ben --credentials ben.json --url https://capsid.example.com
+sudo capsid route ls
 ```
 
+As before, the first command needs the other flags that the daemon has.
+If you already [serve routes over HTTPS](/docs/guides/serve-routes-over-https), leave it and the second one out.
 `--access public` lets every request through to the API, which refuses those without a valid token.
 This way needs no `--api-listen`.
+
+When `capsid route ls` shows the certificate as `ready`, create a token for Ben that names this address:
+
+```sh
+sudo capsid token create ben --credentials ben.json --url https://capsid.example.com
+```
 
 Ben adds the file as Ana did:
 
@@ -129,10 +153,14 @@ On the host, revoke the tokens and remove the route:
 sudo capsid token revoke ana
 sudo capsid token revoke ben
 sudo capsid route rm api
+sudo capsid certificate acme rm
 ```
 
+Leave out the last line if other routes of the host use certificates from Let's Encrypt.
+
 The API's address stays in the cluster, so the daemon keeps serving there even without `--api-listen`.
-To close it, remove the address from the cluster, and install without the flag:
+To close it, remove the address from the cluster, and install without the flag.
+If you made the host an edge only for the API, this also undoes that:
 
 ```sh
 sudo capsid cluster init --endpoint 10.0.0.10:7000 --no-api
@@ -142,6 +170,6 @@ sudo capsid install
 ## Next
 
 - [Access](/docs/concepts/access) and [Roles](/docs/reference/roles): what a token can do
-- [Sign in with your identity provider](/docs/guides/sign-in-with-your-identity-provider): people use the accounts they have
+- [Sign in to Capsid with Okta, Entra ID, or Keycloak](/docs/guides/sign-in-with-your-identity-provider): people use the accounts they have
 - [Connect to a sandbox over SSH](/docs/guides/connect-to-a-sandbox-over-ssh): shells in sandboxes with plain `ssh`
 - [The project API](/docs/reference/guest-api#the-project-api): `capsid` inside a sandbox, without a context

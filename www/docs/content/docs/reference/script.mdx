@@ -75,9 +75,11 @@ memory_mib = 64
 
 - An unknown field is an error.
 - Without `modules`, Capsid deploys every module file in the folder and its subfolders.
-  It skips `node_modules` and names that start with `.`.
+  It skips `node_modules` and names that start with `.`, and prints the names of the other files it leaves out.
+- A script host doesn't run TypeScript.
+  Turn it into JavaScript first, such as with `npx esbuild index.ts --bundle --format=esm --outfile=index.js`.
 - `events_below` needs `events`.
-- A secret without `@REVISION` is read at its latest revision each time a host loads the version.
+- A secret without `@REVISION` always has its latest value, and one with it never changes.
 - The names in the tables are the names in `env`.
   They have letters, digits, and `_`, up to 128 bytes, and can't start with a digit or with `CAPSID_`.
 - A name can be bound once in all the tables together.
@@ -153,20 +155,20 @@ Every replica of this **script host** runs all of the project's scripts, from an
 
 `capsid script host` shows its settings and replicas, and [its options](/docs/reference/cli/scripts-and-routes#capsid-script-host) change them:
 
-| Option            | Default       | Range                   | Meaning                                                           |
-| ----------------- | ------------- | ----------------------- | ----------------------------------------------------------------- |
-| `--replicas`      | 1             | 1 to 256                | The replicas that always run                                      |
-| `--max-replicas`  | `--replicas`  | `--replicas` to 256     | The most replicas that autoscaling may start                      |
-| `--cpus`          | 1             | 1 to 64                 | The vCPUs of each replica                                         |
-| `--memory-mib`    | 512           | 256 to 65,536           | The memory of each replica, which its isolates share              |
-| `--egress`        | `none`        | `none`, `public`        | Where `fetch` can connect to                                      |
-| `--egress-policy` | none          | a policy of the project | The [egress policy](/docs/reference/egress) that `fetch` is under |
-| `--runtime`       | `firecracker` | `firecracker`, `gvisor` | The runtime of the replicas                                       |
+| Option                          | Default       | Range                   | Meaning                                                                                          |
+| ------------------------------- | ------------- | ----------------------- | ------------------------------------------------------------------------------------------------ |
+| `--replicas`                    | 1             | 1 to 256                | The replicas that always run                                                                     |
+| `--max-replicas`                | `--replicas`  | `--replicas` to 256     | The most replicas that autoscaling may start                                                     |
+| `--cpus`                        | 1             | 1 to 64                 | The vCPUs of each replica                                                                        |
+| `--memory-mib`                  | 512           | 256 to 65,536           | The memory of each replica, which its isolates share                                             |
+| `--egress`                      | `none`        | `none`, `public`        | Where `fetch` can connect to                                                                     |
+| `--egress-policy`               | none          | a policy of the project | The [egress policy](/docs/reference/egress#policy) that `fetch` is under                         |
+| `--allow-host`, `--secret-host` | none          |                         | The [hosts](/docs/reference/egress#hosts-and-secrets) that `fetch` can reach, also with a secret |
+| `--runtime`                     | `firecracker` | `firecracker`, `gvisor` | The runtime of the replicas                                                                      |
 
 **Rules**
 
-- `--egress` and `--egress-policy` exclude each other.
-  Either one applies to every script of the project.
+- What `fetch` can reach is the same for every script of the project.
 - With `--max-replicas`, Capsid adds replicas above 64 concurrent edge requests on each, or above 70% CPU.
 - A replica that is being replaced gets 60 seconds to finish its streamed answers.
 - The host is a workload named `script-host`.
@@ -200,7 +202,8 @@ The version fails if its main module exports neither handlers nor a class, or if
 `capsid script rollback NAME` activates the latest `ready` version before the active one, and `--version N` any other `ready` one.
 A script keeps its latest 16 versions, and the active one.
 
-A replica reads secrets when it loads a version, and keeps those values while the version is loaded.
+When a secret that a version reads at its latest revision changes, the replicas load the version again within seconds, as if it were a new one.
+Requests that started before finish with the old value.
 
 ## Registries
 
@@ -229,21 +232,24 @@ An invocation is a request, a cron, an event, a reconcile, or an event of a [dur
 `capsid script logs NAME` collects the lines from all replicas, and `--durable CLASS/KEY` prints only those of one object.
 A replica keeps its recent output only.
 
-| Field         | Meaning                                                                                                             |
-| ------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `finished_at` | When the invocation ended, in milliseconds since the Unix epoch                                                     |
-| `script`      | The script's name                                                                                                   |
-| `version`     | The version's hash                                                                                                  |
-| `event`       | `fetch`, `scheduled`, `event`, `reconcile`, `durable-fetch`, `durable-alarm`, `durable-socket`, or `durable-delete` |
-| `durable`     | The object's `CLASS/KEY`, for an event of an object                                                                 |
-| `outcome`     | How it ended, from the next table                                                                                   |
-| `status`      | The status of the response, if there was one                                                                        |
-| `cpu_ms`      | The CPU time                                                                                                        |
-| `wall_ms`     | The time from start to end                                                                                          |
-| `subrequests` | The requests it sent                                                                                                |
-| `logs`        | What the script wrote to `console`: a list of `level` and `message`, up to 1,024 lines of 16 KiB                    |
-| `truncated`   | `true` if `logs` lacks lines or parts of them                                                                       |
-| `error`       | The exception or the reason, if there was one                                                                       |
+A script can also log while none of its invocations runs: as its modules are loaded, or from work that outlives the invocation.
+That gets a line of its own, with the event `outside`.
+
+| Field         | Meaning                                                                                                                                   |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `finished_at` | When the invocation ended, in milliseconds since the Unix epoch                                                                           |
+| `script`      | The script's name                                                                                                                         |
+| `version`     | The version's hash                                                                                                                        |
+| `event`       | `fetch`, `scheduled`, `event`, `reconcile`, `durable-fetch`, `durable-alarm`, `durable-socket`, `durable-delete`, or `outside`            |
+| `durable`     | The object's `CLASS/KEY`, for an event of an object                                                                                       |
+| `outcome`     | How it ended, from the next table                                                                                                         |
+| `status`      | The status of the response, if there was one                                                                                              |
+| `cpu_ms`      | The CPU time                                                                                                                              |
+| `wall_ms`     | The time from start to end                                                                                                                |
+| `subrequests` | The requests it sent                                                                                                                      |
+| `logs`        | What the script wrote to `console`: a list of `level` and `message`, up to 1,024 lines of 16 KiB, and the rejections that nothing handled |
+| `truncated`   | `true` if `logs` lacks lines or parts of them                                                                                             |
+| `error`       | The exception or the reason, if there was one                                                                                             |
 
 | Outcome           | Meaning                                                        |
 | ----------------- | -------------------------------------------------------------- |

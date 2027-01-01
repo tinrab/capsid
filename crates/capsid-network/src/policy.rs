@@ -1,0 +1,182 @@
+use std::{collections::BTreeSet, net::Ipv4Addr, sync::LazyLock};
+
+use capsid_attempt::network::BLOCKED;
+use capsid_core::units::MIB;
+use capsid_egress::gateway;
+use capsid_error::{Error, Result};
+use serde::Deserialize;
+
+// The table and set names that `rules/node.nft` and `rules/protection.nft`
+// declare; ownership checks and slot selection look them up by these names.
+pub(crate) const TABLE_PREFIX: &str = "capsid_";
+
+pub(crate) const LEASE_SET: &str = "lease4";
+
+pub(crate) const PROTECTED_SET: &str = "protected4";
+
+const REPLACE: &str = include_str!("../rules/replace.nft");
+
+const PUBLIC: &str = include_str!("../rules/public.nft");
+
+const PUBLIC_PROTECTED: &str = include_str!("../rules/public-protected.nft");
+
+const CLOSED: &str = include_str!("../rules/closed.nft");
+
+const SERVICES: &str = include_str!("../rules/services.nft");
+
+const GATEWAY: &str = include_str!("../rules/gateway.nft");
+
+const NODE: &str = include_str!("../rules/node.nft");
+
+const PROTECTION: &str = include_str!("../rules/protection.nft");
+
+static BUDGET: LazyLock<serde_json::Result<Budget>> =
+    LazyLock::new(|| serde_json::from_str(include_str!("../rules/limits.json")));
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Budget {
+    pub max_connections: u32,
+
+    pub new_connections_per_second: u32,
+
+    pub new_connection_burst: u32,
+
+    pub packets_per_mib: u32,
+
+    pub packet_burst_per_mib: u32,
+
+    pub byte_burst_per_mib: u32,
+
+    pub helper_descriptors: u32,
+
+    pub kernel_memory_mib: u32,
+}
+
+impl Budget {
+    pub fn load() -> Result<&'static Self> {
+        BUDGET.as_ref().map_err(|error| {
+            Error::internal("embedded network limits are invalid").with_source(error)
+        })
+    }
+
+    fn render(&self, template: &str, mib_per_second: u32) -> String {
+        let scaled = |each: u64| (each * u64::from(mib_per_second)).to_string();
+        render(
+            template,
+            &[
+                ("MAX_CONNECTIONS", &self.max_connections.to_string()),
+                (
+                    "NEW_CONNECTIONS_PER_SECOND",
+                    &self.new_connections_per_second.to_string(),
+                ),
+                (
+                    "NEW_CONNECTION_BURST",
+                    &self.new_connection_burst.to_string(),
+                ),
+                ("PACKETS_PER_SECOND", &scaled(self.packets_per_mib.into())),
+                ("PACKET_BURST", &scaled(self.packet_burst_per_mib.into())),
+                ("BYTES_PER_SECOND", &scaled(MIB)),
+                ("BYTE_BURST_EXTRA", &scaled(self.byte_burst_per_mib.into())),
+            ],
+        )
+    }
+
+    pub fn memory_mib(&self) -> u64 {
+        gateway::MEMORY_MIB + u64::from(self.kernel_memory_mib)
+    }
+}
+
+// Replaces each `@CAPSID_<NAME>@` placeholder in a policy template.
+fn render(template: &str, values: &[(&str, &str)]) -> String {
+    values
+        .iter()
+        .fold(template.to_owned(), |text, (name, value)| {
+            text.replace(&format!("@CAPSID_{name}@"), value)
+        })
+}
+
+fn elements(addresses: &BTreeSet<Ipv4Addr>) -> String {
+    addresses
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub(crate) struct Node<'a> {
+    pub table: &'a str,
+
+    pub owner: &'a str,
+
+    pub interface: &'a str,
+
+    pub uplink: &'a str,
+
+    pub peer: Ipv4Addr,
+
+    pub protected: &'a BTreeSet<Ipv4Addr>,
+}
+
+impl Node<'_> {
+    pub(crate) fn render(&self) -> String {
+        let peer = self.peer.to_string();
+        let body = render(
+            NODE,
+            &[
+                ("TABLE", self.table),
+                ("OWNER", self.owner),
+                ("INTERFACE", self.interface),
+                ("UPLINK", self.uplink),
+                ("PEER", &peer),
+                ("PROTECTED", &elements(self.protected)),
+            ],
+        );
+        format!("{BLOCKED}\n{body}")
+    }
+}
+
+pub(crate) struct Instance<'a> {
+    pub public: bool,
+
+    pub gateway: bool,
+
+    pub services: bool,
+
+    pub protected: &'a BTreeSet<Ipv4Addr>,
+
+    pub mib_per_second: u32,
+}
+
+impl Instance<'_> {
+    pub(crate) fn render(&self) -> Result<String> {
+        let budget = Budget::load()?;
+        let mut parts = vec![REPLACE.to_owned()];
+        if self.public {
+            parts.push(BLOCKED.to_owned());
+            parts.push(budget.render(PUBLIC, self.mib_per_second));
+            parts.push(render(
+                PUBLIC_PROTECTED,
+                &[("PROTECTED", &elements(self.protected))],
+            ));
+        } else {
+            parts.push(budget.render(CLOSED, self.mib_per_second));
+        }
+
+        if self.services {
+            parts.push(SERVICES.to_owned());
+        }
+
+        if self.gateway {
+            parts.push(GATEWAY.to_owned());
+        }
+        Ok(parts.join("\n"))
+    }
+}
+
+pub(crate) fn protection(table: &str, protected: &BTreeSet<Ipv4Addr>) -> String {
+    render(
+        PROTECTION,
+        &[("TABLE", table), ("PROTECTED", &elements(protected))],
+    )
+}

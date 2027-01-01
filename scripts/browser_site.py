@@ -4,7 +4,6 @@ by `local_internet.World.serve`."""
 
 import base64
 import hashlib
-import http.client
 import http.cookies
 import http.server
 import socket
@@ -29,11 +28,14 @@ RECEIPT = "one kettle"
 PROXY_PORT = 8080
 PROXY_PASSWORD = "rented"
 
+# Who signed in to the proxy for each of its connections to the shop.
+USERS = {}
+
 SIGNED_IN = "<!doctype html><title>Signed in</title><p>Welcome back."
 
 
 class Proxy(http.server.BaseHTTPRequestHandler):
-    """Takes `ana-` and anything after it as the name, and keeps it as a header."""
+    """Takes `ana-` and anything after it as the name."""
 
     def signed_in(self):
         given = self.headers.get("Proxy-Authorization", "").removeprefix("Basic ")
@@ -46,25 +48,12 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         return False
 
-    def do_GET(self):
-        if not self.signed_in():
-            return
-        url = urllib.parse.urlsplit(self.path)
-        site = http.client.HTTPConnection(url.netloc, source_address=(PROXY, 0))
-        site.request("GET", url.path or "/", headers={"X-Proxy-User": self.user})
-        answer = site.getresponse()
-        body = answer.read()
-        self.send_response(answer.status)
-        self.send_header("Content-Type", "text/html")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
     def do_CONNECT(self):
         if not self.signed_in():
             return
         host, port = self.path.split(":")
         site = socket.create_connection((host, int(port)), source_address=(PROXY, 0))
+        USERS[site.getsockname()] = self.user
         self.send_response(200)
         self.end_headers()
         back = threading.Thread(target=pump, args=(site, self.connection))
@@ -85,7 +74,7 @@ class Shop(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/visitor":
-            user = self.headers.get("X-Proxy-User", "")
+            user = USERS.get(self.client_address, "")
             self.answer(200, f"{self.client_address[0]} {user}")
             return
         if self.path == "/echo":

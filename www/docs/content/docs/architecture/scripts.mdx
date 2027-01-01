@@ -99,7 +99,7 @@ That aborts `request.signal` and cancels the stream, which also closes the `fetc
 ## Connections to the guest API
 
 Buckets, functions, commits, and calls to objects on other hosts all use the guest API, and a stream holds its connection for as long as it lasts.
-A script host may therefore have 256 connections, where any other guest has 16.
+A script host has 256 connections, like any other guest.
 
 Requests that scripts cause share 224 of them, and wait for a free one in order.
 The other 32 are for Capsid's own traffic, such as commits and alarms, so open streams can't keep an object from committing.

@@ -20,7 +20,7 @@ class NodeObserver:
         self.session = session
         self.identities = {}
         self.ended = set()
-        # The most VMMs that ran at once, those still stopping included.
+        # The most sandboxes' VMMs that ran at once, those still stopping included.
         self.peak_vmms = 0
         self.error = None
         self.stopped = threading.Event()
@@ -34,7 +34,7 @@ class NodeObserver:
         root = self.session.root
         for path in (root / "attempts").glob("*/network.json"):
             lease = json.loads(path.read_bytes())
-            for key in ("supervisor", "dns", "gateway", "proxy"):
+            for key in ("supervisor", "helper", "uplink_process"):
                 if (record := lease.get(key)) is not None:
                     self._record(record)
         for path in (root / "disk-leases/owners").glob("*.json"):
@@ -42,12 +42,7 @@ class NodeObserver:
             self._record(value["owner"]["supervisor"])
             if value["phase"]["kind"] in ("formatting", "running"):
                 self._record(value["phase"]["process"])
-        for path in (root / "preparations").glob("*/guard.json"):
-            value = json.loads(path.read_bytes())
-            for record in (value["owner"], value.get("worker")):
-                if record is not None:
-                    self._record(record)
-        remember(root, self.identities, ("preparations", "attempts", "publishers"))
+        remember(root, self.identities)
         daemon = self.session.daemon
         if daemon is not None and daemon.poll() is None:
             self._record(identity(daemon.pid))

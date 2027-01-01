@@ -25,14 +25,17 @@ def rust_constant(path, name):
     return json.loads(re.search(rf"pub const {name}: [^=]+ = ([^;]+);", text)[1])
 
 
-STATE_RECORD_VERSION = rust_constant("capsid-model/src/versions.rs", "STATE_RECORD")
-PREPARED_IMAGE_VERSION = rust_constant("capsid-model/src/versions.rs", "PREPARED_IMAGE")
-PROTOCOL_VERSION = rust_constant("capsid-protocol/src/lib.rs", "VERSION")
-BUILDER_PROTOCOL_VERSION = rust_constant("capsid-protocol/src/builder.rs", "VERSION")
-BUILDER_BUNDLE_SCHEMA = rust_constant(
-    "capsid-protocol/src/builder.rs", "BUNDLE_SCHEMA_VERSION"
+STATE_RECORD_VERSION = rust_constant(
+    "crates/capsid-model/src/versions.rs", "STATE_RECORD"
 )
-BUILDER_PREPARER = rust_constant("capsid-protocol/src/builder.rs", "PREPARER")
+PROTOCOL_VERSION = rust_constant("crates/capsid-protocol/src/lib.rs", "VERSION")
+BUILDER_PROTOCOL_VERSION = rust_constant(
+    "crates/capsid-protocol/src/builder.rs", "VERSION"
+)
+BUILDER_BUNDLE_SCHEMA = rust_constant(
+    "crates/capsid-protocol/src/builder.rs", "BUNDLE_SCHEMA_VERSION"
+)
+BUILDER_PREPARER = rust_constant("crates/capsid-protocol/src/builder.rs", "PREPARER")
 
 
 # The musl target that guest programs build for.
@@ -257,28 +260,6 @@ def artifact(path, mode=0o444):
         "digest": f"sha256:{checksum}",
         "size_bytes": named.stat().st_size,
     }
-
-
-def prepared_application(output):
-    """Write `prepared.json` for the disk `application.ext4` in `output`, with
-    the kernel and the runtime disk of the guest asset bundle in `fixtures/`, the
-    only ones a worker boots."""
-    assets = REPO / "fixtures/builder/builder.json"
-    bundle = json.loads(assets.read_text())["artifacts"]
-    for name in ("vmlinux", "runtime.ext4"):
-        shutil.copyfile(assets.parent / bundle[name]["path"], output / name)
-    manifest = {
-        "schema_version": PREPARED_IMAGE_VERSION,
-        "architecture": "x86_64",
-        "guest_protocol_version": PROTOCOL_VERSION,
-        "kernel": artifact(output / "vmlinux"),
-        "runtime": artifact(output / "runtime.ext4"),
-        "application": artifact(output / "application.ext4"),
-        "argv": ["/app/hello", "long"],
-        "env": {},
-        "process": FIXTURE_PROCESS,
-    }
-    (output / "prepared.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
 
 def make_disk(path, source=None, size_mib=32):

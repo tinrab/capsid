@@ -219,7 +219,7 @@ def remember(root, identities, categories=("attempts", "publishers")):
                 identities[(record["pid"], record["start_ticks"])] = record
 
 
-def terminal(root, categories=("attempts", "publishers", "preparations")):
+def terminal(root, categories=("attempts", "publishers")):
     return all(
         attempt_terminal(path)
         for category in categories

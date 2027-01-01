@@ -1,0 +1,4 @@
+# Appended when an instance has a private network: its service addresses
+# terminate at the helper.
+add rule inet capsid_instance names iifname "guest0" ip saddr 172.30.0.2 ip daddr 198.19.0.0/16 meta l4proto tcp redirect to :1054
+insert rule inet capsid_instance input iifname "guest0" ip saddr 172.30.0.2 ip daddr 172.30.0.1 tcp dport 1054 accept

@@ -20,7 +20,7 @@ Where older code differs, change it to match when you touch it.
 
 - **Platform.** Capsid builds for Linux only. Do not gate individual items on `target_os`.
 - **Shared code.** A helper that two crates need lives in `capsid-core`, the bottom crate, which also builds for the musl guests.
-  It holds the `named_enum!`, `uuid_id!`, `string_newtype!`, `sql_text!`, `checked_conversions!`, `failure_constructors!`, and `wrapped_errors!` macros, `Category` and `Failure`, `sync::{lock, read, write}`, `poll_until`, `IgnoreNotFound`, `files`, `procfs`, `frame`, `range::check`, `Scratch`, `thread::JoinExt`, `throttle::Every`, `diagnostic`, `ErrorReport`, `units`, and `testing::{Result, Rng}`.
+  It holds the `named_enum!`, `uuid_id!`, `string_newtype!`, `sql_text!`, `checked_conversions!`, `failure_constructors!`, and `wrapped_errors!` macros, `Category` and `Failure`, `sync::{lock, read, write}`, `poll_until`, `IgnoreNotFound`, `files`, `procfs`, `frame`, `range::check`, `Scratch`, `Places`, `thread::JoinExt`, `throttle::Every`, `diagnostic`, `ErrorReport`, `units`, and `testing::{Result, Rng}`.
   No other crate writes its own copy of one of these.
 - **Integer conversions.** Conversions between integer types are checked and named: each crate declares `capsid_core::checked_conversions!(Error { to_u64 -> u64, ... })` in its `conversion.rs` and calls `to_u64(value, "what")?`, which returns the crate's out-of-range error.
   `usize` to `u64` goes through `capsid_core::len_u64`, and a `Duration` to milliseconds through `capsid_core::millis`.
@@ -64,7 +64,7 @@ Where older code differs, change it to match when you touch it.
   A user-chosen name is a `capsid_model::Name`, which validates when it is created.
   An enum of unit variants with wire or text names, also when only serde uses them, is a `capsid_core::named_enum!`, which generates the serde names, `as_str`, `ALL`, `Display`, and a `FromStr` that lists the accepted names; a validated string type is a `capsid_core::string_newtype!` with a `create` constructor.
   State names come from the model's `kind()` methods, not from serializing a value to read its tag.
-  A prepared image is identified by its `ContentDigest`: JSON and URLs carry the `sha256:<hex>` form, and file and directory names under `images/` and `artifacts/` use the bare hex.
+  An image is identified by the `ContentDigest` of its manifest: JSON and URLs carry the `sha256:<hex>` form, and names of files and directories use the bare hex.
   The store looks a record up by ID or name through `capsid_database::target::Target<Id>`; its methods take `impl Into<Target<Id>>`.
 - **Validation.** `capsid_model::Validate` is the one form of validation in the model, with no inherent `validate` methods beside it. A spec that implements it is validated once, by the API or control handler that receives it, which wraps it in `Valid<T>`.
   Control messages and store methods take `Valid<T>` and do not validate it again.
@@ -89,7 +89,7 @@ Where older code differs, change it to match when you touch it.
   Help text is imperative, as `#[arg(help = "...")]` and `#[command(about = "...")]`, not `//` comments.
   Output goes through `Output { json }`: `show`, `describe`, `table`, and `progress`.
   Host logic belongs in `capsid-daemon`, not in the CLI crate.
-- **Controller.** The control actor runs each `capsid_controller::Request` against one `capsid_controller::Context`, which holds the state root, the store, the worker, the image, pull, pruning, and management controllers, the pool-claim waiters, the keyring, and the request's time (`now`, `wall`, `boot`).
+- **Controller.** The control actor runs each `capsid_controller::Request` against one `capsid_controller::Context`, which holds the state root, the store, the admission of its host, the requests for images, the pool-claim waiters, the keyring, and the request's time (`now`, `wall`).
   Each operation has its own request type with a typed reply.
   Other tasks reach the actor only through `capsid_controller::Channel` or the `ExecutionHandle` it hands out.
   Domain entry points take `&mut Context<'_>`, or `&Context<'_>` for reads, and pass it down instead of destructuring it.
@@ -100,7 +100,7 @@ Where older code differs, change it to match when you touch it.
   Statements that select a project subtree use the `in_scope!` and `in_projects!` clauses, whatever belongs to a project is counted by `quota::admit_record`, which also refuses a project that is being purged, caps of the cluster go through `records::ensure_capacity`, and the events of a record come from its `Evented` implementation through one generic `record` writer.
   A helper takes `&Connection`; only the callers of the commit hooks (`ledger_appended`, `secret_changed`) hold a `Transaction`.
   A method that reads several tables reads them inside one `connection.snapshot()` read transaction.
-- **State paths.** Paths under the state root come from `capsid_host::StateRoot` and its directory types, such as `AttemptDir`, `ImageDir`, `PreparationDir`, and `PublisherDir`.
+- **State paths.** Paths under the state root come from `capsid_host::StateRoot` and its directory types, such as `AttemptDir`, `ImageDir`, `ImageWorkDir`, and `PublisherDir`.
   A function that reads the layout takes `&StateRoot`; the daemon, the CLI, and test fixtures build the `StateRoot` once.
   Do not join literal file or directory names onto the root.
   Lock files are taken through `capsid_host::try_lock_file` and its siblings, which return a `FileLock` guard and refuse links, FIFOs, and loose permissions.
@@ -139,7 +139,7 @@ Where older code differs, change it to match when you touch it.
 - **Paths.** Put imports at the top of the file. Do not write `super::super::` or long inline paths in function bodies.
 - **Concurrency.** Network servers are Tokio tasks that serve their listener through `capsid_host::net::serve_connections` or `serve_with_permits`, under a `ServiceTask` with `CancellationToken` shutdown.
   The control actor and SQLite work stay synchronous.
-  A process builds its Tokio runtime once, in its entry point; `capsid-daemon/src/runtime.rs` is the helper for its helper processes.
+  A process builds its Tokio runtime once, in its entry point; `crates/capsid-daemon/src/runtime.rs` is the helper for its helper processes.
   On the host, a long-running process waits for SIGTERM or SIGINT with `capsid_host::Shutdown`, and an await whose timeout is an error goes through `capsid_host::with_deadline`.
   A listener survives a failed `accept`: the helper in `capsid_host::net` logs it, waits `ACCEPT_RETRY_DELAY`, and goes on.
   A call to another worker goes through `PeerConnections` and has a deadline.
@@ -235,7 +235,7 @@ A package depends only on packages in its own layer or below; when a change need
 
 Keep substantive behavior out of CLI argument handling. Put shared host and guest contracts in `capsid-protocol` instead of duplicating their definitions. Preserve existing Linux conditional-compilation boundaries.
 
-`capsid-oci-spec` is maintained here. Change generated models through their bindings and `capsid-oci-spec/tools/generate_models.py`, which reads the pinned specification sources in `capsid-oci-spec/tests/spec/`. Keep Capsid's execution, registry routing, and platform policies in their callers.
+`capsid-oci-spec` is maintained here. Change generated models through their bindings and `crates/capsid-oci-spec/tools/generate_models.py`, which reads the pinned specification sources in `crates/capsid-oci-spec/tests/spec/`. Keep Capsid's execution, registry routing, and platform policies in their callers.
 
 ## Formatting
 
@@ -379,14 +379,14 @@ Keep tightly related types together. Do not require one file per type. Conversel
 
 Use the existing module layout. These paths show how responsibilities are divided in this workspace:
 
-| Path                             | Responsibility                                      |
-| -------------------------------- | --------------------------------------------------- |
-| `capsid-daemon/src/lib.rs`       | Daemon wiring module declarations                   |
-| `capsid-model/src/lib.rs`        | Launch specs, lifecycle types, and re-exported IDs  |
-| `capsid-worker/src/lib.rs`       | Worker implementation and child-module declarations |
-| `capsid-worker/src/retention.rs` | Retention behavior owned by the worker crate        |
-| `capsid/src/main.rs`             | CLI entry point and startup coordination            |
-| `capsid-protocol/src/lib.rs`     | Shared host and guest messages and framing          |
+| Path                                    | Responsibility                                      |
+| --------------------------------------- | --------------------------------------------------- |
+| `crates/capsid-daemon/src/lib.rs`       | Daemon wiring module declarations                   |
+| `crates/capsid-model/src/lib.rs`        | Launch specs, lifecycle types, and re-exported IDs  |
+| `crates/capsid-worker/src/lib.rs`       | Worker implementation and child-module declarations |
+| `crates/capsid-worker/src/retention.rs` | Retention behavior owned by the worker crate        |
+| `crates/capsid/src/main.rs`             | CLI entry point and startup coordination            |
+| `crates/capsid-protocol/src/lib.rs`     | Shared host and guest messages and framing          |
 
 Keep small private helpers near their callers. A small crate may keep its implementation in `lib.rs`. Introduce a crate or shared module when it establishes a useful boundary or removes real duplication.
 
@@ -502,7 +502,7 @@ Keep required inputs explicit. Use an options struct or builder when the caller 
 
 ### Represent distinct meanings with distinct types
 
-Reuse capsid's existing identity types, including `InstanceId`, `AttemptId`, and `NodeId` in [capsid-protocol/src/ids.rs](../capsid-protocol/src/ids.rs). Keep an instance's identity distinct from one execution attempt, worker incarnation, or guest session. Convert external representations at the boundary that owns validation.
+Reuse capsid's existing identity types, including `InstanceId`, `AttemptId`, and `NodeId` in [crates/capsid-protocol/src/ids.rs](../crates/capsid-protocol/src/ids.rs). Keep an instance's identity distinct from one execution attempt, worker incarnation, or guest session. Convert external representations at the boundary that owns validation.
 
 Use a newtype when two values have different meanings, when an invariant deserves enforcement, or when a representation should be hidden. A type alias creates another name for the same type; it does not prevent values from being mixed.
 
@@ -954,7 +954,7 @@ Use `?` when the right behavior is propagation. Use `match` to recover or distin
 
 Add operation or resource context where the code knows what the failed operation means. Preserve the original source and actionable category. Do not attach "operation failed" repeatedly or expose credentials, secret values, or sensitive request bodies.
 
-Use the existing [boundary error types](../capsid-error/src/lib.rs) when carrying failures across HTTP and SSH. Preserve categories such as conflict, storage exhaustion, permission denial, and timeout. Do not replace structured categories with message matching or flatten every failure into an internal error.
+Use the existing [boundary error types](../crates/capsid-error/src/lib.rs) when carrying failures across HTTP and SSH. Preserve categories such as conflict, storage exhaustion, permission denial, and timeout. Do not replace structured categories with message matching or flatten every failure into an internal error.
 
 ### Handle a failure or return it
 
@@ -1101,7 +1101,7 @@ Reuse workspace dependencies and centralize shared versions in the root manifest
 
 Keep guest executables small. Check host and guest target implications before adding dependencies to shared crates. Preserve existing conditional-compilation boundaries rather than pulling host-only dependencies into guest contracts.
 
-Preserve `capsid-oci-spec`'s independent feature combinations. `capsid-oci-spec/tools/check.py` runs the OCI feature matrix. Keep fault injection behind its explicit feature. All-feature tests do not qualify a normal build, so check one with `just build`.
+Preserve `capsid-oci-spec`'s independent feature combinations. `crates/capsid-oci-spec/tools/check.py` runs the OCI feature matrix. Keep fault injection behind its explicit feature. All-feature tests do not qualify a normal build, so check one with `just build`.
 
 ## Text paths and numbers
 
@@ -1233,7 +1233,7 @@ Treat the safe code that maintains an unsafe abstraction's invariants as part of
 
 ## Verification before handoff
 
-For Rust changes, run `just lint`, the relevant tests, and `just build` before handoff, and `capsid-oci-spec/tools/check.py` after changing `capsid-oci-spec`. For documentation-only changes, check affected links and command descriptions without rebuilding unrelated runtime fixtures.
+For Rust changes, run `just lint`, the relevant tests, and `just build` before handoff, and `crates/capsid-oci-spec/tools/check.py` after changing `capsid-oci-spec`. For documentation-only changes, check affected links and command descriptions without rebuilding unrelated runtime fixtures.
 
 For runtime changes, run the relevant acceptance driver against the rebuilt executable and guest assets. Rebuild affected fixtures instead of testing a stale binary or guest bundle. Keep source, binary, fixture, and report identities consistent.
 

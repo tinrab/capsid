@@ -40,8 +40,8 @@ The supervisor asks, and the agent answers.
 Each message is JSON with its length in front, at most 64 KiB, and names the attempt it's meant for.
 
 The protocol has a version, and both sides must have the same one.
-A Firecracker guest boots the agent that its image was prepared with, so a worker accepts only [images prepared for its version of the protocol](/docs/architecture/images#whats-in-a-prepared-image).
-The other runtimes use the agent from the host's guest assets directly.
+Every guest gets the agent from the [guest assets](/docs/architecture/images#the-kernel-and-the-agent) of its worker, in Firecracker as a disk of its own.
+A restored VM has the agent that it was captured with, so its checkpoint can be restored only while the host has the same version.
 
 ### Streams that resume
 
@@ -95,8 +95,8 @@ Root in a guest can replace the agent or imitate it, so the host doesn't rely on
 - Every message has a size limit and a deadline.
 - `capsid cp` can't write outside the directory you copy to, whatever paths the guest sends.
   It opens files so that neither `..` nor a symlink leaves that directory.
-- One guest can hold 16 connections to the guest API at once, and a [script host](/docs/architecture/scripts#connections-to-the-guest-api) 256.
-  A worker takes 4,096 in total.
+- One guest can hold 256 connections to the guest API at once, and a worker 4,096 in total.
+  Further ones wait for their turn.
 - A guest can lie about itself, for example by saying that it's ready when it isn't.
   It can't change another instance, or its own CPU, memory, or network rules, because the host enforces those.
 

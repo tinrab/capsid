@@ -27,8 +27,6 @@ A name that the settings don't list raises `NotFound` or `PermissionDenied`.
 | `token(audience, lifetime=None)`                     | Returns a signed token for another service                                                                          |
 | `certificate()`                                      | Returns a certificate of the sandbox's identity, with its key                                                       |
 | `result(data)`                                       | Posts up to 1 MiB of bytes as the result                                                                            |
-| `broker(name)`                                       | Returns the URL of a [broker route](/docs/reference/egress#broker-route)                                            |
-| `brokers()`                                          | Returns the sandbox's broker routes                                                                                 |
 | `events(kinds=None, after=None, name=None, wait=30)` | Yields the [events](/docs/reference/guest-api#events) of the project, forever                                       |
 | `lifecycle(after=0, wait=30)`                        | Yields the sandbox's own [events](/docs/reference/guest-api#sleep-and-wake), such as `woke` and `restored`, forever |
 | `hold(seconds)`                                      | Keeps the sandbox awake for up to 3,600 seconds (1 hour). `hold(0)` ends the hold                                   |
@@ -65,7 +63,7 @@ print(list(answer["values"]))
 ## Services
 
 A `Service` is a [private service](/docs/reference/guest-api#private-services) that the sandbox may call.
-It has the attributes `name`, `address`, `ports`, `ready`, `wakes`, `ordinals`, `holder`, and `version`.
+It has the attributes `name`, `address`, `ports`, `ready`, `wakes`, `replicas`, `holder`, and `version`.
 `follow(wait=30)` yields the service each time it changes.
 
 ```python
@@ -129,18 +127,19 @@ import capsidpy
 
 ledger = capsidpy.Ledger("orders")
 with ledger.holding():
-    ledger.append(b"first", "second")
+    ledger.append(b"first")
+    ledger.append("second")
 for entry in ledger.read().entries:
     print(entry.index, entry.kind, entry.data)
 ```
 
 | Name                                   | Meaning                                                                                                                          |
 | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `append(*entries, expect_next=None)`   | Appends bytes or text as one batch, and returns an `Appended`                                                                    |
+| `append(entry, expect_next=None)`      | Appends bytes or text as one entry, up to 1 MiB, and returns an `Appended`                                                       |
 | `read(start=1, limit=None, wait=0)`    | Returns a `Page` of entries                                                                                                      |
-| `follow(start=1)`                      | Yields each `Entry`, forever. If `start` was trimmed, a `SnapshotRef` comes first                                                |
-| `tail(linearizable=False)`             | Returns a `Tail`                                                                                                                 |
-| `claim(expect_next=None)`              | Claims the ledger, and returns a `Claimed`                                                                                       |
+| `follow(start=1)`                      | Yields each `Entry` until the shard ends. In place of entries that were trimmed comes a `SnapshotRef`                            |
+| `tail()`                               | Returns a `Tail`                                                                                                                 |
+| `claim(expect_next=None, data="")`     | Claims the ledger, and returns a `Claimed`. Whoever asks for the holder gets `data`, up to 1 KiB of text                         |
 | `release()`                            | Releases the claim, and returns a `Claimed`                                                                                      |
 | `holding(expect_next=None)`            | A `with` block that claims the ledger, gives you the epoch, and releases the claim at its end                                    |
 | `put_snapshot(index, data)`            | Stores bytes as the application's state through `index`, and returns a `SnapshotRef`                                             |
@@ -150,80 +149,189 @@ for entry in ledger.read().entries:
 | `trim(through)`                        | Deletes entries through `through`, or through the oldest snapshot that the ledger keeps, if that is earlier. Returns a `Trimmed` |
 | `epoch`                                | The epoch of this object's claim, or `None`. The ledger sends it with every write                                                |
 
-| Class         | Attributes                                                                                                               |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `Appended`    | `start`, `end`, `tail`, `epoch`                                                                                          |
-| `Page`        | `entries`, `next`, `tail`, and `snapshot`, which is set if `start` was trimmed                                           |
-| `Entry`       | `data`, and the [fields of its header](/docs/reference/guest-api-ledgers#entries). `text()` and `json()` decode the data |
-| `Tail`        | `first`, `next`, `epoch`, `holder`, `snapshot`                                                                           |
-| `Claimed`     | `epoch`, and the `index` of the claim's or release's entry                                                               |
-| `SnapshotRef` | `index`, `size_bytes`, `digest`, `epoch`, `holder`, `objects`                                                            |
-| `Snapshot`    | `index`, `digest`, `data`, `objects`                                                                                     |
-| `Trimmed`     | `first`, the first index left                                                                                            |
+| Class         | Attributes                                                                                                                                         |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Appended`    | `index`, `epoch`, `generation`                                                                                                                     |
+| `Page`        | `entries`, `next`, `tail`, `generation`, `trimmed`, the `SnapshotRef` to load if `start` was trimmed, and `ended`, an `End` if the shard has ended |
+| `Entry`       | `data`, and the [fields of its header](/docs/reference/guest-api-ledgers#entries). `text()` and `json()` decode the data                           |
+| `Tail`        | `first`, `next`, `epoch`, `generation`, `holder`, `snapshot`, `stored_bytes`, `max_bytes`, `ended`                                                 |
+| `Claimed`     | `epoch`, `generation`, and the `index` of the entry of the claim, release, or end                                                                  |
+| `SnapshotRef` | `index`, `size_bytes`, `digest`, `epoch`, `holder`, `objects`                                                                                      |
+| `Snapshot`    | `index`, `digest`, `data`, `objects`                                                                                                               |
+| `Trimmed`     | `first`, the first index left, and `generation`                                                                                                    |
 
 **Rules**
 
-- A write is sent again for 30 seconds after a 503, a 504, or a lost connection.
-  Then it raises `UnknownOutcome`, and the entries may or may not be in the ledger.
+- A write is sent again for 30 seconds after a 503, a 504, a lost connection, or a 429 that says how long to wait.
+  Then it raises `UnknownOutcome` if one of the tries may have gone in, and the last failure, such as `Busy`, if none did.
 - Every method that writes takes `request_id=`.
-  To repeat a write from another process, such as a restarted sandbox, pass the ID of the first try within 60 seconds.
-- A wrong `expect_next` or an old epoch raises `Conflict`, with the ledger's `next` and `epoch` in `details`.
+  To repeat a write from another process, such as a restarted sandbox, pass the ID of the first try within 60 seconds, or at any time with the same `expect_next`.
+- A refused write raises `Conflict`, whose `details` have the [`cause`](/docs/reference/guest-api-ledgers#failures) and the ledger's `next` and `epoch`.
 - If you start `holding()` on the main thread, SIGTERM releases the claim and ends the process with status 143.
+
+### Shards
+
+A `Ledger` is one [shard](/docs/reference/guest-api-ledgers#shards) of the ledger, shard 0 unless you choose another.
+Each has an `epoch` of its own:
+
+```python
+import capsidpy
+
+orders = capsidpy.Ledger("orders")
+orders.claim()
+left, right = orders.create_successors(["a-m", "n-z"])
+orders.shard(left.shard).claim(data="10.0.0.7:7000")
+orders.end([left.shard, right.shard])
+for shard in orders.shards().shards:
+    print(shard.shard, shard.note, shard.writable)
+```
+
+| Name                                      | Meaning                                                                                                                |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `shard(number)`                           | Returns a `Ledger` for another shard. `number` is the number of this one                                               |
+| `shards(after=0, wait=0)`                 | Returns a `ShardList` with the shards that changed after that version. `wait` is how many seconds to wait for a change |
+| `create_shards(notes)`                    | Creates a shard for each note, a text or `None`, and returns a list of `ListedShard`                                   |
+| `create_successors(notes)`                | The same for shards that take over from this one, which needs its claim                                                |
+| `end(successors=(), expect_next=None)`    | Ends this shard, and returns a `Claimed`. `successors` are numbers                                                     |
+| `read_shards(starts, limit=None, wait=0)` | Returns a `ShardRead` for each shard with something new. `starts` maps numbers to the first index to read              |
+| `tails(shards)`                           | Returns a `ShardTail` for each number                                                                                  |
+| `report(positions)`                       | Says how far a [named reader](#readers) is, from a dictionary of shards and indexes                                    |
+| `append_all(appends)`                     | Appends each `AppendTo` of a list, and returns a `ShardAppend` for each                                                |
+
+| Class         | Attributes                                                                                                                   |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `ShardList`   | `version`, `all`, and `shards`, a list of `ListedShard`                                                                      |
+| `ListedShard` | `shard`, `note`, `writable`, and the other [fields of the list](/docs/reference/guest-api-ledgers#the-list-of-shards)        |
+| `End`         | `index` and `successors`                                                                                                     |
+| `ShardRead`   | `shard`, and `page` or `failure`, an error that isn't raised                                                                 |
+| `ShardTail`   | `shard`, and `tail` or `failure`                                                                                             |
+| `AppendTo`    | `shard`, `data`, `epoch=None`, `expect_next=None`, and `request_id`, a new one by default                                    |
+| `ShardAppend` | `append`, the `AppendTo`, and one of `appended`, `failure`, and `after`, the `AppendTo` whose failure this one waited behind |
+
+`append_all` sends nothing again, and raises nothing for an entry that was refused.
+To repeat the ones that failed, pass the same `AppendTo` objects, which keep their request IDs.
+
+### The shards of one replica
+
+`assigned(after=None, ready=(), wait=0)` returns the [shards that this replica should have](/docs/reference/guest-api-ledgers#the-shards-of-each-replica), as `AssignedShards` with a `version` and a list `shards`.
+Each `AssignedShard` has a `shard`, a `role`, and `release_ms`.
+A `Replica` calls this for you.
 
 ### Replicas
 
-A `Replica` follows a ledger and keeps an application's state up to date with it.
-It claims the ledger when nobody holds it, so that one of several replicas writes.
+A `Replica` serves this sandbox's share of a ledger's shards.
+Capsid says which shards those are, so the sandbox needs `assign = true` in its [binding of the ledger](/docs/reference/manifest#access-to-capsid-from-inside).
+The replica builds a [state](#the-state-of-a-shard) for each of its shards from the entries, claims those that it should hold, and stores their snapshots.
 
-| Argument         | Default      | Meaning                                                                        |
-| ---------------- | ------------ | ------------------------------------------------------------------------------ |
-| `ledger`         | required     | A `Ledger`                                                                     |
-| `state`          | required     | The application's [state](#the-state-of-a-replica)                             |
-| `snapshot_every` | 1,000        | How many entries the holder applies between two snapshots                      |
-| `claim`          | `True`       | Whether to claim the ledger. Use `False` with a `read` binding                 |
-| `interval`       | 1.0          | Seconds between two attempts to claim, and before a failed step is tried again |
-| `client`         | the ledger's | The `Client` for lifecycle events                                              |
+```python
+import capsidpy
 
-| Name                            | Meaning                                                                                                                |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `start()`, `close()`            | Start and stop the replica's threads. `close()` releases the claim. A `with` block calls both                          |
-| `holding`                       | Whether this replica holds the claim                                                                                   |
-| `propose(*entries, timeout=30)` | Appends entries, waits until the state has applied them, and returns the index that the state has reached              |
-| `writing()`                     | A `with` block for the holder that gives you a `ReplicaWriter`                                                         |
-| `wait_for(index, timeout=30)`   | Waits until the state has applied `index`, and returns the index that it has reached                                   |
-| `barrier(timeout=30)`           | Waits until the state has every entry that was acknowledged before the call, and returns the index that it has reached |
-| `catch_up(wait=0, until=None)`  | Applies the next page of entries now, and returns the index that the state reached                                     |
-| `store_snapshot()`              | Stores a snapshot now, trims the ledger, and returns the snapshot's index                                              |
-| `hand_over()`                   | Releases the claim for good, and calls `capsidpy.handed_over()`                                                        |
 
-In a `writing()` block, the state has applied every entry.
-`ReplicaWriter.append(*entries, request_id=None)` appends right after them, and `next` is the index that it uses next.
+class Lines:
+    def __init__(self):
+        self.index = self.count = 0
+
+    def applied(self):
+        return self.index
+
+    def apply(self, entries, index):
+        self.count += len(entries)
+        self.index = index
+
+    def snapshot(self):
+        return str(self.count).encode()
+
+    def restore(self, snapshot):
+        self.index, self.count = snapshot.index, int(snapshot.data)
+
+
+ledger = capsidpy.Ledger("orders")
+with capsidpy.Replica(ledger, lambda shard, parent: Lines()) as replica:
+    for number, shard in replica.shards.items():
+        print(number, shard.role, shard.ready, shard.state.count)
+```
+
+| Argument         | Default  | Meaning                                                                             |
+| ---------------- | -------- | ----------------------------------------------------------------------------------- |
+| `ledger`         | required | A `Ledger`                                                                          |
+| `make`           | required | A function that makes the state of a shard, from its `ListedShard` and a parent     |
+| `data`           | `""`     | What `holder` says of this replica in each shard that it holds, such as its address |
+| `snapshot_every` | 1,000    | How many entries the holder applies between two snapshots                           |
+| `snapshot_bytes` | 64 MiB   | The same in bytes. Whichever comes first makes a snapshot due                       |
+
+| Name                  | Meaning                                                                                                                |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `start()`, `close()`  | Start and stop the replica's threads. `close()` releases the claims. A `with` block calls both                         |
+| `shards`              | A dictionary of the `ReplicaShard` objects that this replica has, by number                                            |
+| `listed`              | A dictionary of every shard of the ledger, as a `ListedShard` with its `note` and `holder`. It can be some seconds old |
+| `split(shard, notes)` | Ends a shard that this replica holds, and returns a `ReplicaShard` for each note                                       |
+
+A `ReplicaShard` is one of the shards:
+
+| Name                          | Meaning                                                                                    |
+| ----------------------------- | ------------------------------------------------------------------------------------------ |
+| `number`, `listed`            | The shard's number, and its `ListedShard` from when the replica got it                     |
+| `state`, `ledger`             | Its state, and its `Ledger`                                                                |
+| `role`                        | What Capsid wants: `hold` or `follow`, or `None` once the shard belongs to another replica |
+| `holding`                     | Whether this replica holds the claim                                                       |
+| `ready`                       | Whether the state has caught up with the shard                                             |
+| `ended`                       | An `End` once the state has the last entry of a shard that has ended, or `None`            |
+| `writing()`                   | A `with` block for the holder that gives you a `ReplicaWriter`                             |
+| `propose(entry)`              | Appends an entry as the holder, and returns its index                                      |
+| `wait_for(index, timeout=30)` | Waits until the state has applied `index`                                                  |
+| `barrier(timeout=30)`         | Waits until the state has every entry that was acknowledged before the call                |
+| `store_snapshot()`            | Stores a snapshot now, trims the shard, and returns the snapshot's index                   |
+
+At the start of a `writing()` block, the state has every entry of the shard, and nothing else changes it until the end.
+`ReplicaWriter.append(entry, request_id=None)` appends right after them.
+If the block appends nothing, the replica checks at its end that no other holder has written, so a decision such as "this key is taken" was right.
 
 **Rules**
 
-- A replica doesn't hold the claim right after `start()`.
-  The first attempt to claim comes after `interval` seconds.
-- A write on a replica without the claim raises [`NotHolder`](/docs/reference/python-sdk#errors).
-  A server then forwards the request to the [holder name](/docs/reference/private-network#reach-the-replica-that-writes) of its service.
-- `propose`, `wait_for`, and `barrier` raise `TimedOut` after `timeout` seconds.
-- The holder stores a snapshot every `snapshot_every` entries, and trims the ledger to the oldest snapshot that it keeps.
-- On `stopping`, a replica calls `hand_over()`.
-  After `woke`, `forked`, and `restored`, it checks whether it still holds the claim.
-- If you start the replica on the main thread, SIGTERM releases the claim and ends the process with status 143.
+- `shards` is empty right after `start()`, and fills once Capsid has answered and the states are made.
+- A write on a replica without the claim raises [`NotHolder`](/docs/reference/python-sdk#errors), whose `holder` has the `data` of the replica that holds it.
+  A server can forward the request there.
+- A write raises `Busy` when an entry came in between, such as after an append whose outcome was unknown.
+  Nothing was written, so you can try again.
+- `wait_for` and `barrier` raise `TimedOut` after `timeout` seconds, and can't wait inside a `writing()` block.
+- The holder trims a shard to the oldest snapshot that the ledger keeps.
+- A replica that Capsid takes a shard from releases its claim after the write that is under way.
 - A failure in a thread, such as one that the state raises, is printed to standard error and tried again.
+  The replica gives up the claim of a shard whose state can't apply an entry.
+- A [fork](/docs/concepts/ledgers#forks) of a replica gets no shards.
 
-### The state of a replica
+### Split a shard
 
-The state is an object with the four methods of the protocol `capsidpy.State`:
+`replica.split(shard, notes)` creates a successor for each note, claims them, ends `shard`, and makes the states of the successors from the one of `shard`.
+Writes wait only for the end:
 
-| Method              | Meaning                                                                                                                               |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `applied()`         | Returns the index of the last entry that the state has applied. A state that is only in memory starts at 0                            |
-| `apply(entries)`    | Applies the entries, and records the index of the last one in the same step. If it can't, applying an entry twice must change nothing |
-| `snapshot()`        | Returns the state as of `applied()`, as bytes or as a list of bucket objects                                                          |
-| `restore(snapshot)` | Replaces the state with a `Snapshot`                                                                                                  |
+```python
+half = replica.split(replica.shards[0], ["a-m", "n-z"])
+```
 
-`apply` also gets the entries of claims and releases, which have no data.
+`make` gets the state of the shard that was split as `parent`, and returns one with its part of the data, whose `applied()` is 0.
+The other replicas make theirs in the same way when they reach the end of the shard.
+For every other shard, and for a successor that has a snapshot, `parent` is `None`.
+
+If `split` fails, the shard stays as it is, unless the failure is `UnknownOutcome`.
+
+### The state of a shard
+
+The state is an object with the methods of the protocol `capsidpy.State`:
+
+| Method                  | Meaning                                                                                                             |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `applied()`             | Returns the index that the state has reached. A new state starts at 0                                               |
+| `apply(entries, index)` | Applies the entries, and records `index` in the same step. If it can't, applying an entry twice must change nothing |
+| `snapshot()`            | Returns the state as of `applied()`, as bytes or as a list of bucket objects                                        |
+| `restore(snapshot)`     | Replaces the state with a `Snapshot`                                                                                |
+| `close()`               | Optional. The replica no longer has the shard                                                                       |
+
+`apply` gets only the entries that the program appended.
+The list is empty when only claims and releases came, and `index` moves past them.
+
+If readers of the state take a lock, make it an `RLock` in the attribute `lock`.
+The replica then holds that lock while it writes or applies entries.
 
 `capsidpy.SQLiteState(path)` is a state in a SQLite file.
 The holder runs a write as a transaction.
@@ -234,55 +342,116 @@ import time
 
 import capsidpy
 
-state = capsidpy.SQLiteState("/var/lib/app/app.sqlite")
-with capsidpy.Replica(capsidpy.Ledger("app"), state) as replica:
-    # Only one of the replicas gets the claim. The others wait here.
-    while not replica.holding:
+
+def make(shard, parent):
+    return capsidpy.SQLiteState("/var/lib/app/app.sqlite")
+
+
+with capsidpy.Replica(capsidpy.Ledger("app"), make) as replica:
+    # Only one of the replicas gets to hold the shard. The others wait here.
+    while not (0 in replica.shards and replica.shards[0].holding):
         time.sleep(0.1)
-    with state.transaction(replica) as write:
+    shard = replica.shards[0]
+    with shard.state.transaction(shard) as write:
         write.execute("CREATE TABLE IF NOT EXISTS t (n INTEGER)")
         write.execute("INSERT INTO t VALUES (?)", (1,))
     # Pass write.index to wait_for on another replica to read this write there.
-    print(write.index, state.query("SELECT * FROM t"))
+    print(write.index, shard.state.query("SELECT * FROM t"))
 ```
 
 | Name                        | Meaning                                                                                                    |
 | --------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `transaction(replica)`      | A `with` block for one transaction, with `execute(sql, parameters)`. After the block, `index` is its entry |
+| `transaction(shard)`        | A `with` block for one transaction, with `execute(sql, parameters)`. After the block, `index` is its entry |
 | `query(sql, parameters=())` | Runs a query, and returns its rows as tuples                                                               |
 | `connection()`              | Returns the read-only `sqlite3` connection. Hold `state.lock` while you use it                             |
 
 - If the append fails, or its outcome is unknown, the file returns to what the ledger had before.
-- A transaction can change as many pages as fit into one entry, 1,020 KiB after compression.
+- A transaction can change as many pages as fit into one entry, 1 MiB after compression.
 - The state's index is in the file `PATH.applied`.
+- While the file has only a part of some entry's pages, such as after a crash, reads raise `Busy`.
 
-### Testing without Capsid
+### Readers
 
-The module `capsidpy.testing` keeps ledgers in memory, with the rules of the guest API:
+A `Reader` follows all shards of a ledger, to keep something else up to date with it, such as a search index.
+The sandbox binds the ledger with `access = "read"` and a name in [`reader`](/docs/reference/manifest#access-to-capsid-from-inside), so the ledger keeps the entries that it hasn't read.
+
+```python
+import time
+
+import capsidpy
+
+
+class Totals:
+    def __init__(self):
+        self.index, self.count = {}, {}
+
+    def positions(self):
+        return self.index
+
+    def apply(self, shard, entries, index):
+        number = shard.shard
+        self.count[number] = self.count.get(number, 0) + len(entries)
+        self.index[number] = index
+
+    def restore(self, shard, snapshot):
+        self.count[shard.shard] = int(snapshot.data)
+        self.index[shard.shard] = snapshot.index
+
+
+with capsidpy.Reader(capsidpy.Ledger("orders"), Totals()) as reader:
+    time.sleep(5)
+    print(sum(reader.view.count.values()))
+```
+
+This view counts the entries of each shard, and `restore` reads the snapshots that `Lines` from [Replicas](#replicas) makes.
+
+`Reader(ledger, view)` calls these methods of the view, all from one thread:
+
+| Method                         | Meaning                                                                                                                         |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| `positions()`                  | Returns, for each shard by its number, the index of the last entry that the view has. A new view returns nothing                |
+| `apply(shard, entries, index)` | Applies the entries of a shard, and records `index` as its position in the same step                                            |
+| `restore(shard, snapshot)`     | Puts a `Snapshot` in the place of all that the view has of the shard, and records its `index` as the position, in the same step |
+
+`shard` is a `ListedShard`, whose `note` says which data belongs to it.
+`apply` gets only the entries that the program appended, and the list can be empty.
+
+- If the view keeps its positions in the same transaction as its data, it has every entry once, whenever it stops.
+- The successors of a shard come after all entries of that shard, so the view already has what they start with.
+- `restore` comes when the entries that the view needs were trimmed.
+  Remove what the view has of the shard first, since the snapshot doesn't say what was deleted.
+- A failure, such as one that the view raises, is printed to standard error, and the reader starts again from `positions()` a second later.
+
+### Test with a simulated cluster
+
+The module `capsidpy.testing` starts the [simulator](/docs/reference/simulator), which runs a controller and workers in one process, without sandboxes.
+A test calls the guest API in place of the program of each replica:
 
 ```python
 import capsidpy
-import capsidpy.testing
+from capsidpy.testing import Simulator
 
-ledgers = capsidpy.testing.FakeLedgers(["orders"], seed=7)
-first = capsidpy.Ledger("orders", client=ledgers.client("a"))
-second = capsidpy.Ledger("orders", client=ledgers.client("b"))
-first.append(b"one")
-print(second.read().entries[0].data)
+with Simulator(ledgers=["orders"], replicas=2) as sim:
+    first = capsidpy.Ledger("orders", client=sim.guest(0))
+    second = capsidpy.Ledger("orders", client=sim.guest(1))
+    first.append(b"one")
+    print(second.read().entries[0].data)
 ```
 
-`FakeLedgers(names, seed=None, chance=0.05)` answers every write without a fault if you give no `seed`.
-With a seed, it answers some writes with 503 or 504, before or after they took effect, takes the claim away, and trims to a snapshot.
-`chance` is how often each of these happens.
-The same seed gives the same faults.
+`Simulator(ledgers=(), buckets=(), replicas=1, name="app", workers=3, handover=10.0, binary=None, program=(), port=None, volume=None)` returns once the cluster answers.
+Every replica may append to the `ledgers`, and read and write the `buckets`.
+`handover` is how many seconds a replica that has to stop gets for its [handover](/docs/reference/manifest#disruption).
+`binary` is the `capsid` to run, by default the one in `CAPSID` or on the path.
+`program` is a command that each replica runs as a [process of your machine](/docs/reference/simulator#programs), and `port` the port it listens at.
+`volume` is a directory of your machine in whose place each replica finds a [volume of its own](/docs/reference/simulator#volumes).
 
-| Method                                              | Meaning                                                                      |
-| --------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `client(sandbox)`                                   | Returns the `Client` of a sandbox with this name, for `Ledger` and `Replica` |
-| `stop(sandbox, reason="retire", deadline_at=60000)` | Sends the sandbox a `stopping` event                                         |
-| `handed_over(sandbox)`                              | Whether the sandbox has answered it                                          |
-| `event(sandbox, kind, **fields)`                    | Sends the sandbox another lifecycle event, such as `woke`                    |
-| `take_claim(name)`                                  | Takes the claim of a ledger away, so that its holder's next write is refused |
+| Name               | Meaning                                                                                            |
+| ------------------ | -------------------------------------------------------------------------------------------------- |
+| `guest(replica=0)` | Returns the `Client` of the replica's sandbox as it runs now, for `Ledger` and `Replica`           |
+| `kill(replica=0)`  | Ends the replica's sandbox as a crash does, and returns once Capsid has started it again           |
+| `cli`              | A [`Cli`](/docs/reference/python-sdk#connection) of the operator, for faults, scaling, and ledgers |
+| `ports`            | Where the port of each replica is on your machine, as `127.0.0.1:41873`                            |
+| `close()`          | Ends the cluster. A `with` block calls it                                                          |
 
 ## Buckets
 
@@ -306,6 +475,7 @@ for found in reports.list("2026/"):
 | `head(key)`                                                                                         | Returns the description without the bytes                                                                             |
 | `copy(source, key, source_bucket=None, if_absent=False)`                                            | Writes the object `source` under `key`, and returns the description. `source_bucket` is another bucket of the sandbox |
 | `remove(key, if_match=None)`                                                                        | Removes the object, and returns its description, or `None` if there was none                                          |
+| `remove_many(keys, after=None)`                                                                     | Removes many objects, and returns how many were `removed`, how many are `waiting`, and which were `kept`              |
 | `list(prefix="", delimiter=None)`                                                                   | Yields the description of every object under the prefix. With a `delimiter`, it leaves out the objects below it       |
 | `page(prefix="", delimiter=None, after=None, limit=None)`                                           | Returns one page with `objects`, the `prefixes` up to a `delimiter`, and `next`, which you pass as `after`            |
 
@@ -315,6 +485,9 @@ If the condition fails, the method raises `PreconditionFailed`.
 
 If the answer of a `put` was lost, repeat it with the same `request_id`.
 The second one succeeds even if its condition fails by now, because the object is the first one's.
+
+`remove_many(keys, after=(ledger, index))` [waits](/docs/reference/guest-api-buckets#deleting-many) until nobody can need the objects, where `ledger` is a `Ledger` and `index` the entry that dropped them.
+Each of the `kept` has its `key`, a `failure`, and a `reason`.
 
 ## KMS keys
 
@@ -383,4 +556,4 @@ It returns `None`, or the seconds after which to run again.
 - One sandbox holds the kind at a time.
   The others ask for it every 5 seconds.
 
-[Build an operator in Python](/docs/guides/build-an-operator-in-python) deploys one.
+[Build a Kubernetes-style operator in Python](/docs/guides/build-an-operator-in-python) deploys one.

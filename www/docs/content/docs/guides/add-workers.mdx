@@ -1,9 +1,12 @@
 ---
 title: Add workers to a cluster
-description: Open a Capsid host to others, join a second host as a worker, and run a service across both.
+description: Turn one Capsid host into a cluster by hand, join a second server as a worker, and run a service with a replica on each.
 ---
 
-In this guide, a second host joins your first one, and Capsid spreads a service over both.
+When one host is full, or its loss would stop too much, add another.
+In this guide, a second server joins your first one as a **worker**, a host that runs your [sandboxes](/docs/concepts), and Capsid spreads a service over both.
+From then on, you start things as before, and Capsid picks the host.
+
 You do each step by hand.
 [`capsid cluster up`](/docs/guides/set-up-a-cluster) does the same over SSH from a file that names your hosts, and is easier for more than one or two.
 
@@ -24,7 +27,8 @@ sudo capsid cluster init --endpoint 10.0.0.10:7000
 ```
 
 It prints the cluster's ID and certificate.
-The daemon on this host is the cluster's **controller**, which decides what runs where, and the host is also its first worker.
+The **daemon**, Capsid's service on this host, is now the cluster's **controller**, which decides what runs where.
+The host is also its first worker.
 What runs there keeps running.
 
 The endpoint is the address where the other hosts find the controller.
@@ -44,7 +48,7 @@ enrollment file written to /root/worker-1.json
 ```
 
 The file lets one host join, in the next 15 minutes.
-`--label` gives the host's worker a label, which you can place work by.
+`--label` gives the host's worker a label, a word of your own by which you can choose where something runs.
 
 On the second host, install Capsid with it.
 Use the release that the controller runs:
@@ -64,8 +68,8 @@ If it can't, for example because a firewall blocks port 7000, the command fails 
 `--ingress-endpoint` is where the other hosts reach this one, for `capsid exec` and private services.
 If they can't connect to it, pass `-- --control-only` instead, and the controller carries that traffic.
 
-This host has no controller.
-Its state is in `/var/lib/capsid-worker`, and [Change the daemon's flags](/docs/guides/change-the-daemons-flags) shows how to change its flags later.
+This host has no controller, so you run `capsid` on the first host and not here.
+Its state is in `/var/lib/capsid-worker`, and [Change the flags of the Capsid daemon](/docs/guides/change-the-daemons-flags) shows how to change its flags later.
 
 Back on the first host, both are in the list:
 
@@ -100,8 +104,8 @@ The last command prints the ID of the worker.
 
 You don't pull images on the workers; they get them from the controller.
 
-A service needs no special settings.
-Write one with two replicas:
+A [service](/docs/concepts/workloads#services), a program that Capsid keeps running, needs no special settings.
+Write one with two replicas, which are two running instances of it:
 
 ```toml title="spread.toml"
 name = "spread"
@@ -115,7 +119,7 @@ sudo capsid deploy spread.toml
 sudo capsid --json ps
 ```
 
-In the output, the two replicas have a different `worker`.
+In the output, the two replicas have a different `worker`, since Capsid spreads the replicas of a service over the hosts that have room.
 
 To run a service only on some hosts, require their label in the manifest:
 
@@ -156,6 +160,6 @@ The enrollment file no longer works, so remove it with `sudo rm /root/worker-1.j
 
 ## Next
 
-- [Run three controllers](/docs/guides/run-three-controllers), so that the cluster survives the loss of one.
+- [Run three controllers for high availability](/docs/guides/run-three-controllers), so that the cluster survives the loss of one.
 - [Drain or replace a host](/docs/guides/drain-or-replace-a-host)
 - [Clusters](/docs/concepts/clusters) explains labels, taints, and how Capsid spreads work.

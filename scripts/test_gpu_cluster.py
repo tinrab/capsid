@@ -100,7 +100,7 @@ def main():
         for index in range(3):
             start(index)
         big, small, plain = cluster.nodes
-        session.import_image(args.layout, "base", runtime="gvisor")
+        session.import_image(args.layout, "base")
         session.wait(lambda: len(gpus()) == 6, timeout=60)
         report.check(
             "workers report their GPUs",

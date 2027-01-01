@@ -59,6 +59,8 @@ HOST = [
     ("overcommit-cluster", "cluster", "test_overcommit.py", ["--cluster"]),
     ("standby", "cluster", "test_standby.py", []),
     ("wake", "core", "test_wake.py", []),
+    ("sim", "core", "test_sim.py", []),
+    ("check", "core", "test_check.py", []),
     ("ledgers", "core", "test_ledgers.py", []),
     ("ledgers-cluster", "cluster", "test_ledgers.py", ["--cluster"]),
     ("buckets", "core", "test_buckets.py", []),
@@ -72,6 +74,7 @@ HOST = [
         ["--cluster"],
     ),
     ("volumes", "core", "test_volumes.py", []),
+    ("disk-faults", "core", "test_disk_faults.py", []),
     ("rollouts", "core", "test_rollouts.py", []),
     ("lifecycle", "core", "test_lifecycle.py", []),
     ("stateful", "core", "test_stateful.py", []),
@@ -100,9 +103,11 @@ HOST = [
     ("scaling", "cluster", "test_scaling.py", []),
     ("worker-loss", "cluster", "test_worker_loss.py", []),
     ("cluster-snapshots", "cluster", "test_cluster_snapshots.py", []),
+    ("offsite", "cluster", "test_offsite.py", []),
     ("recovery", "cluster", "test_recovery.py", []),
     ("faults", "cluster", "test_faults.py", []),
     ("cluster-up", "cluster", "test_cluster_up.py", []),
+    ("reboot", "cluster", "test_reboot.py", []),
     ("placement", "cluster", "test_placement.py", []),
     ("gpu-cluster", "cluster", "test_gpu_cluster.py", []),
     ("datasets", "cluster", "test_datasets.py", []),
@@ -113,6 +118,7 @@ HOST = [
     ("example-platform", "images", "test_examples.py", ["platform"]),
     ("example-rooms", "images", "test_examples.py", ["rooms"]),
     ("example-databases", "images", "test_examples.py", ["databases"]),
+    ("example-quorum", "images", "test_examples.py", ["quorum"]),
     ("job-groups", "cluster", "test_job_groups.py", []),
     ("workspace-service", "workspaces", "test_workspace_service.py", []),
     ("workspace-control", "workspaces", "test_workspace_control.py", []),
@@ -127,26 +133,11 @@ HOST = [
         "test_private_network_capabilities.py",
         [],
     ),
+    ("egress-policies", "network", "test_egress_policies.py", []),
     ("claim-egress", "network", "test_claim_egress.py", []),
     ("browser", "network", "test_browser.py", []),
     ("blender", "network", "test_blender.py", []),
     ("egress", "network", "test_egress.py", []),
-    ("egress-faults", "network", "test_egress_faults.py", []),
-    ("egress-proxy", "network", "test_egress_proxy.py", []),
-    *(
-        (
-            f"restricted-{case}",
-            "network",
-            "test_restricted_network.py",
-            ["--case", case],
-        )
-        for case in (
-            "workloads",
-            "enrolled",
-            "admission-busy",
-            "grant-denied",
-        )
-    ),
     ("remote", "network", "test_remote.py", []),
     ("remote-ingress", "network", "test_remote_ingress.py", []),
     ("public-api", "network", "test_public_api.py", []),
@@ -161,34 +152,6 @@ ROOT = [
     ("containers-gvisor-jailed", "root", "test_containers.py", GVISOR),
     ("egress-docker", "root", "test_egress.py", DOCKER),
     ("egress-gvisor", "root", "test_egress.py", GVISOR),
-    *(
-        (
-            f"restricted-{case}",
-            "root",
-            "test_restricted_network.py",
-            ["--case", case],
-        )
-        for case in (
-            "sandbox",
-            "sandbox-gvisor",
-            "sandbox-docker",
-            "sandbox-docker-brokered",
-            "sandbox-revocation",
-            "tap",
-            "agents",
-            "recovery",
-            "recovery-relay",
-            "pressure",
-            "owner-proxy",
-            "owner-supervisor",
-            "cleanup-stop",
-            "cleanup-remove",
-            "accounting-loss",
-            "grant-loss",
-            "grant-stop",
-            "grant-remove",
-        )
-    ),
     ("gvisor", "root", "test_gvisor.py", []),
     ("build-gvisor", "root", "test_build.py", GVISOR),
     ("browser-gvisor", "root", "test_browser.py", GVISOR),
@@ -215,12 +178,6 @@ ROOT = [
     ),
     # Host suites again, as root in the test VM, where Firecracker runs jailed.
     ("private-network-jailed", "jailed", "test_private_network.py", []),
-    (
-        "restricted-workloads-jailed",
-        "jailed",
-        "test_restricted_network.py",
-        ["--case", "workloads"],
-    ),
 ]
 
 
@@ -244,15 +201,6 @@ def build():
             "--locked",
             "--features",
             "capsid/fault-injection",
-        ],
-        [
-            "cargo",
-            "build",
-            "--locked",
-            "-p",
-            "capsid-daemon",
-            "--example",
-            "egress_proxy",
         ],
         [sys.executable, "scripts/build_fixtures.py"],
     ):

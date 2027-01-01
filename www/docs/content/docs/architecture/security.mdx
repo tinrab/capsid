@@ -29,7 +29,7 @@ A sandbox starts with no network, and with `--egress public`, private ranges, th
 The host runtime is the exception, since it uses the host's network.
 
 It can use everything that you gave it, and send a secret anywhere that the sandbox can connect to.
-An [egress policy](/docs/architecture/egress-gateway) limits where that is, and a broker route keeps a credential outside the sandbox.
+An [egress policy](/docs/architecture/egress-gateway) limits where that is, and a [secret at a host](/docs/architecture/egress-gateway#secrets-that-stay-outside) stays outside the sandbox.
 
 ## A hostile customer
 
@@ -43,7 +43,11 @@ Programs on the same CPU can sometimes learn about each other from timing.
 If that matters to you, give a customer workers of its own, with labels and taints.
 
 A customer can't bring a kernel or a guest agent.
-Images arrive only as OCI images, and a worker boots a VM only from the kernel and the agent disk of its own guest assets, or of [an earlier release's](/docs/architecture/images#whats-in-a-prepared-image).
+Images arrive only as OCI images, and a worker boots a VM only from the kernel and the agent disk of [its own guest assets](/docs/architecture/images#the-kernel-and-the-agent).
+A restore also takes those of an earlier release that the worker had, if the checkpoint names them.
+
+A customer's image is unpacked only where it can't do harm: in a builder VM for Firecracker, and for gVisor in a process that can reach nothing but the image and the directory that it writes.
+A controller only reads the layers, in a helper process, to check their digests and count their files.
 
 ## What a role can reach
 
@@ -69,7 +73,7 @@ Grants, tokens, and changes to providers are in the activity log.
 
 ## A sandbox's screen
 
-A [screen](/docs/guides/give-a-sandbox-a-screen) shows you what a program in a sandbox draws, which can be anything, such as a fake sign-in form.
+A [screen](/docs/guides/run-a-desktop-app-in-a-sandbox) shows you what a program in a sandbox draws, which can be anything, such as a fake sign-in form.
 
 The page around it comes from Capsid, with a policy that lets the browser run only its own script.
 From the sandbox it gets pixels and text for the clipboard, so a hostile sandbox can't use the pass that opened the page.
@@ -167,7 +171,7 @@ If the seal file was on that disk too, treat every secret in the cluster as disc
 
 A [route to the API](/docs/reference/route#the-api), which only a cluster administrator can make, lets anyone on the internet send requests to the leader.
 Each request needs the bearer of a token or a session, which has 256 random bits, so guessing one isn't the risk.
-A flood of requests is: an edge takes at most 16,384 connections and the API limits sign-ins from each address, but nothing else slows one client down.
+A flood of requests is: an edge takes at most 16,384 connections, 1,024 of them from one address, and the API limits sign-ins from each address, but nothing else slows one client down.
 
 ### Apps that act for people
 
@@ -199,6 +203,8 @@ What a running sandbox uses is plain on its worker.
 | The cluster's certificate authority                      | Controllers                               | Yes                | The keyring's root                    |
 | A controller's own certificate and key                   | That controller                           | No                 |                                       |
 | A snapshot of the controllers                            | Where you save it                         | Yes                | Its own, sealed by the keyring's root |
+| Backups of the cluster in a bucket                       | Your bucket                               | Yes                | Its own, sealed by the keyring's root |
+| The access key of that bucket                            | Controllers                               | Yes                | The keyring's root                    |
 | Firecracker volumes, with their backups and copies       | Workers and controllers                   | Yes                | Its own, sealed by the project's      |
 | gVisor volumes, with their backups                       | Workers and controllers                   | No                 |                                       |
 | Docker volumes                                           | The worker's Docker Engine                | No                 |                                       |
@@ -212,7 +218,7 @@ What a running sandbox uses is plain on its worker.
 | Databases of durables                                    | Up to three workers                       | No                 |                                       |
 | Objects of buckets                                       | Up to three workers                       | No                 |                                       |
 | Datasets, code bundles                                   | Controllers and the workers that use them | No                 |                                       |
-| Images and artifacts                                     | Controllers and the workers that use them | No                 |                                       |
+| Images, and what workers make of them                    | Controllers and the workers that use them | No                 |                                       |
 | Large inputs and results of functions                    | Controllers                               | No                 |                                       |
 | Logs                                                     | Workers, and controllers after the end    | No                 |                                       |
 | Routes and certificates of an edge, with their keys      | Edges                                     | No                 |                                       |
@@ -251,6 +257,21 @@ A copy of that database then opens them, and can make certificates for hosts of 
 Once a keyring exists, the leader encrypts these keys in the background.
 
 </Callout>
+
+### Backups in a bucket
+
+The cluster has a key for its [backups in a bucket](/docs/guides/back-up-a-cluster), which the keyring's root encrypts.
+Each project's data gets a key derived from it, and so does each piece of 4 MiB.
+AES-256-GCM-SIV encrypts the pieces and the indexes, and the snapshot of the controllers has a key of its own.
+The names of pieces are HMACs, so whoever owns the bucket can't tell what a piece has, or that two projects have the same file.
+
+They do see the ID of the cluster, its release, when each backup was made, and how many pieces there are, with their sizes.
+They can also delete backups or hide the newest one.
+Capsid sends pieces that were deleted again within a day, but doesn't check that older backups are still there.
+A piece that somebody changed doesn't open, and a restore refuses it.
+
+Whoever has the access key and the seal file can read everything.
+A worker gets signed URLs and keys only for the pieces that it sends or fetches, and the URLs expire after 15 minutes.
 
 ### Checkpoints and setup snapshots
 
@@ -321,6 +342,7 @@ SSH certificates last 8 hours by default, and never more than 24.
   Root in a Docker container is root to the host's kernel, with Docker's reduced privileges.
 - **Look inside allowed HTTPS connections.**
   If a policy allows `github.com`, a program can send data to any repository there.
+  Capsid looks only into connections to hosts at which it adds a secret, where a policy can also list the paths.
 
 ## Where the code is
 
@@ -333,7 +355,7 @@ SSH certificates last 8 hours by default, and never more than 24.
 | `capsid-api`        | Tokens, what each route requires, and OAuth in `src/oauth/`                                                                               |
 | `capsid-oidc`       | Sign-in through a provider, and the fetch of apps' documents                                                                              |
 | `capsid-acme`       | The ACME client                                                                                                                           |
-| `capsid-egress`     | Egress policies and brokers                                                                                                               |
+| `capsid-egress`     | Egress policies, and the gateway that adds secrets to requests                                                                            |
 | `capsid-checkpoint` | The sealed files of checkpoints, and opened copies in `src/opened/`                                                                       |
 | `capsid-runtime`    | The jail and the containers                                                                                                               |
 | `capsid-cluster`    | What workers check of each other, in `src/durables.rs`, `src/replicas.rs`, `src/blobs/`, `src/private_services.rs`, and `src/vouchers.rs` |

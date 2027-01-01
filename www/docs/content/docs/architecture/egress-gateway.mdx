@@ -1,119 +1,169 @@
 ---
 title: The egress gateway
-description: How Capsid enforces an allowlist of hosts, and how it adds an API key to a request without letting the key into the guest.
+description: How Capsid lets a sandbox reach only the hosts that you list, by name, and how it adds a secret to a request without letting the secret into the guest.
 ---
 
-An [egress policy](/docs/guides/restrict-outbound-traffic) says which hosts an instance may reach.
-Capsid enforces it with a proxy outside the guest that asks the controller about every connection.
-Firewall rules alone can't do this, because they see addresses and not names, and one address can serve thousands of sites.
+An [egress policy](/docs/reference/egress#policy) says which hosts an instance can reach.
+Firewall rules can't enforce it alone, because they see addresses and not names, and one address can serve thousands of sites.
+So Capsid answers the instance's DNS questions itself, gives each allowed name an address of its own, and carries the connections to these addresses.
 
-The same proxy can add an API key to a request, so the key never enters the guest.
+Programs need no setting for this, and one that ignores proxy variables works like any other.
+The same process can add a secret to a request, so the secret never enters the guest.
 
-## One proxy for each instance
+## One helper for each instance
 
-Each instance with a policy has its own proxy process on the host, inside the instance's network namespace.
-What else the guest can reach depends on the policy:
+Each instance with a network has one helper process on the host, inside the instance's network namespace.
+It has up to three parts:
 
-| Policy          | What the guest reaches                                                         | What Capsid sets in the guest                        |
-| --------------- | ------------------------------------------------------------------------------ | ---------------------------------------------------- |
-| An allowlist    | The proxy, the local DNS server, and the private services it's allowed to call | `HTTP_PROXY`, `HTTPS_PROXY`, and `CAPSID_BROKER_URL` |
-| `brokered:NAME` | The public internet directly, and the proxy for the policy's broker routes     | `CAPSID_BROKER_URL`                                  |
+| Part                | What it does                                                                   | When                                   |
+| ------------------- | ------------------------------------------------------------------------------ | -------------------------------------- |
+| The DNS server      | Answers the guest's questions, about private services too                      | Always                                 |
+| The egress gateway  | Carries connections to the hosts of a policy                                   | With `closed`, or a policy of any kind |
+| The private gateway | Carries connections to [private services](/docs/architecture/private-services) | On a private network                   |
 
-Most programs use a proxy that `HTTP_PROXY` and `HTTPS_PROXY` name.
-A program under an allowlist that ignores them can't connect to anything, because the firewall drops its packets.
+`--allow-host` and `--secret-host` make a policy too.
+The leader stores it without a name, and its ID comes from its content.
 
-An instance can hold 64 connections to its proxy at once.
-
-## What happens to a request
+## What happens to a connection
 
 ```mermaid
 sequenceDiagram
   participant Guest
-  participant Proxy
-  participant Controller
+  participant DNS as DNS server
+  participant Gateway
   participant Site as pypi.org
-  Guest->>Proxy: CONNECT pypi.org:443
-  Proxy->>Controller: may this instance do that?
-  Controller-->>Proxy: yes, until this time
-  Proxy->>Proxy: look up pypi.org, check the address
-  Proxy->>Site: connect
-  Proxy->>Controller: may I pass on 4 KiB more?
-  Controller-->>Proxy: yes
-  Guest-->>Site: encrypted traffic through the proxy
+  Guest->>DNS: where is pypi.org?
+  DNS-->>Guest: 198.18.0.1
+  Guest->>Gateway: connect to 198.18.0.1, port 443
+  Note over Gateway: 198.18.0.1 is pypi.org,<br/>and port 443 is allowed
+  Gateway->>Gateway: look up pypi.org, check the address
+  Gateway->>Site: connect
+  Guest-->>Site: encrypted traffic through the gateway
 ```
 
-1. The guest asks the proxy for a host by name.
-2. The proxy asks the controller whether the policy allows it.
-3. The proxy looks the name up and checks the address.
-   If a hostile DNS server answers with `10.0.0.5` or the host's own address, the proxy refuses.
-4. The proxy connects to the address it checked, so the guest never chooses the address.
-5. The proxy passes the traffic on, and asks the controller for permission for every 4 KiB.
+1. The guest looks up `pypi.org`.
+   The policy allows the name, so the DNS server answers with an address from `198.18.0.0/16`, which nobody on the internet has.
+   The address stands for this name in this instance only.
+   For a name that the policy doesn't allow, the answer is that it doesn't exist.
+2. The guest connects to that address, and a firewall rule of the namespace redirects the connection to the gateway.
+3. The gateway asks the kernel where the connection was going, and finds the name for the address.
+4. It checks the port, and resets the connection if the policy doesn't allow it.
+5. It looks the name up on the real internet and checks the answer.
+   If a hostile DNS server answers with `10.0.0.5` or the host's own address, the gateway refuses.
+6. It connects to the address that it checked, and passes the bytes on.
 
-For HTTPS, the proxy sees the name of the host and how much data passes.
-It decrypts nothing.
+The gateway decrypts nothing here.
+It knows the name of the host, and counts how much data passes.
 
-## Why the controller decides
+The firewall drops everything else that leaves the guest.
+A program that connects to an address it didn't look up is refused, and so is UDP.
+With `public` in the policy, everything leaves directly, and only hosts with a secret go through the gateway.
 
-A policy can have limits, such as 1,000 requests or a number of bytes.
-They have to add up over restarts and over all workers, and only the controller sees all of them.
-The 4 KiB portions keep a guest from sending more than its limit before anyone counts.
-
-## Keys that stay outside
+## Secrets that stay outside
 
 A program can leak whatever it can read, including an API key.
-A **broker route** lets a program use a key without reading it.
+A **secret at a host** lets a program use a key without reading it.
 
-The program sends a plain HTTP request to a local address, such as `$CAPSID_BROKER_URL/model/v1/messages`.
-The proxy then takes these steps:
+```mermaid
+sequenceDiagram
+  participant Program
+  participant Gateway
+  participant API as api.anthropic.com
+  Program->>Gateway: connect
+  Gateway->>API: connect, check the certificate
+  API-->>Gateway: TLS, with HTTP/2 or HTTP/1.1
+  Program->>Gateway: TLS, with Capsid's certificate for the host
+  Program->>Gateway: POST /v1/messages
+  Note over Gateway: a rule covers the request,<br/>and the limits leave one more
+  Gateway->>API: POST /v1/messages, with the key
+  API-->>Program: the answer, through the gateway
+```
 
-1. It checks the method, the path, and the headers against the route.
-2. It asks the controller whether the route's limits allow one more request.
-3. It asks the controller for the key, for this one request.
-4. It opens a TLS connection to the real API and checks the API's certificate.
-5. It adds the key and sends the request, with only the headers that the route allows.
+1. The gateway connects to the real host first and checks its certificate.
+   If the host can't be reached, the program learns it in the answer to its request.
+2. It ends the program's TLS connection with a certificate for the host, and offers the same HTTP version that the host speaks.
+3. For each request, it looks for the policy's rule for the method and path.
+   Without one, the answer is a 403 that says why.
+4. It takes away the login that the program sent, so a program can't use another account.
+5. It adds the secret, and sends the request to the host.
 
-The key is in the proxy's memory, on the host, for the length of this request.
+The secrets are in the gateway's memory, on the host that runs the instance.
+The guest gets none of them.
 
-A broker keeps a key from being stolen, but a program in the guest can still use the route for everything the route allows.
-That's why a route has limits of its own.
-Routes don't support WebSockets or other upgraded connections.
+A program in the guest can still use the secret for everything that the rules allow, which is why a rule can name methods and paths, and a policy can have limits.
+Capsid can't help if the host itself repeats the secret in an answer.
+
+### The certificate
+
+The leader makes a certificate authority for the gateways of the cluster once the keyring is open.
+Its key stays in the controllers' store, encrypted.
+A gateway makes a key of its own, and the leader signs a certificate for one host and one day at a time.
+It signs only for a host at which the instance's policy has a secret.
+
+The guest agent adds the authority to the places in which programs look for certificates, before the instance's program starts.
+It changes the files in place, because the tools that write them replace them and can't replace a file that is mounted.
+[What it covers](/docs/reference/egress#the-certificate) is a long list, since many languages bring their own.
+
+The certificate means that a program can't tell the gateway from the host.
+The user of the sandbox can, because the certificate names Capsid.
+That's why it applies only to hosts with a secret, and Capsid looks into no other connection.
+
+## A lease from the leader
+
+The gateway asks the leader for the policy and the secrets, and then once a second whether they are still the same.
+The answer has them only if something changed, so a change reaches a running instance within seconds.
+A connection that the new policy no longer allows ends, and so does one whose rules for secrets or proxy changed.
+Another value of a secret ends nothing: the next request gets it.
+
+The questions go through a service on the worker, which passes them to the leader.
+Only the worker that runs the attempt can ask for it, and only while the attempt runs.
+
+### Limits
+
+A policy can limit requests and bytes over the whole life of an instance, on any worker.
+Only the leader can add these up, but asking it for every request would be slow.
+So the gateway takes portions, of up to 32 requests and 4 MiB, and asks for the next one before the last is used up.
+When it stops, it gives back what's left.
+If it dies, the portion counts as used, so an instance can't get more by crashing.
+
+### When the leader doesn't answer
+
+The gateway keeps using what it knows for 5 minutes, so a change of leader or a restart of the controllers ends no connection.
+After that it closes everything until the leader answers again.
+An instance also keeps what is left of its portion, and waits when it needs another.
+
+If the helper process dies, the supervisor ends the attempt, and the instance's restart policy decides what follows.
+
+## Changes of one instance
+
+`capsid set` changes the instance's record on the leader.
+The worker sees the change in its feed, and the supervisor of the attempt compares it with what it runs.
+Between two policies, the gateway follows the new one.
+If the kind of network changes, such as from `closed` to `public`, the supervisor writes the namespace's rules again and starts another helper, which ends the open connections.
+Until that helper has its lease, the instance reaches nothing.
+The guest keeps its network card and addresses in every case.
 
 ## A proxy of the project
 
 A policy can send its traffic through an HTTP proxy that the project runs or rents, for example to visit sites from another country.
-Capsid's proxy then connects there instead of to the site, and sends the `CONNECT` request with the login.
-It asks the controller for the password for each connection, as for the key of a broker route, so the password doesn't enter the guest either.
+The gateway then connects there instead of to the site, and sends a `CONNECT` request with the login.
+The password reaches the gateway like any other secret, so it doesn't enter the guest either.
 
 In this case the other proxy looks up the names of sites.
 Capsid checks the address of that proxy, and not the addresses of the sites.
-If the proxy refuses, the guest gets status 502 and the word `proxy_refused`, without the proxy's own answer, which could name the account.
 
-A guest under an allowlist can only reach Capsid's proxy, so no program in it can go around either of them.
+A guest whose policy isn't `public` can reach only the gateway, so no program in it can go around either of them.
 That includes a browser's WebRTC, which would otherwise show a site the host's address.
-
-## In a cluster
-
-The proxy runs on the worker, beside the instance, and the leader may be on another host.
-A service on the worker passes the proxy's questions to the leader.
-Only the worker that runs the attempt can ask for it, and only while the attempt runs.
-
-## When the controller doesn't answer
-
-The proxy asks the controller four times a second whether the instance's permission is still valid.
-If the answer is no, or if none arrives within 3 seconds, the proxy closes the open connections and refuses new ones with status 503.
-
-It then tries again, first after 250 milliseconds and later after up to 30 seconds.
-After a long outage of the controller, an instance can need 30 more seconds before it connects again.
-
-If the proxy process dies, the supervisor ends the attempt, and the instance's restart policy decides what follows.
 
 ## Where the code is
 
-| Crate                     | What it holds                                                              |
-| ------------------------- | -------------------------------------------------------------------------- |
-| `capsid-egress`           | Policies, the proxy, the resolver, and brokers                             |
-| `capsid-daemon`           | The proxy's process, in `src/helper_process/proxy.rs`                      |
-| `capsid-egress-authority` | The worker's service that asks the controller                              |
-| `capsid-cluster`          | The controller's side of the questions from workers, in `egress_authority` |
-| `capsid-store`            | The controller's records and limits                                        |
-| `capsid-network`          | The rules that decide what the guest reaches besides the proxy             |
+| Crate                     | What it holds                                                                              |
+| ------------------------- | ------------------------------------------------------------------------------------------ |
+| `capsid-egress`           | Policies in `src/access/`, the DNS server in `src/dns/`, and the gateway in `src/gateway/` |
+| `capsid-daemon`           | The helper process, in `src/network_helper/`                                               |
+| `capsid-egress-authority` | The worker's service that asks the leader                                                  |
+| `capsid-cluster`          | The leader's side of the questions from workers                                            |
+| `capsid-store`            | Policies, leases, and what was used, in `src/controller/egress/`                           |
+| `capsid-network`          | The namespace and its firewall rules                                                       |
+| `capsid-identity`         | The authority and its certificates, in `src/gateway_ca.rs`                                 |
+| `capsid-agent`            | The places in the guest that get the certificate, in `src/trust/`                          |

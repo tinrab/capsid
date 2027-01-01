@@ -168,28 +168,7 @@ def main():
         # The other kinds of record, each made in alpha under a name beta
         # also has or could guess, are not found from beta by name or by ID.
         policy = root / "agent-egress.json"
-        policy.write_text(
-            json.dumps(
-                {
-                    "kind": "policy",
-                    "spec": {
-                        "permissions": [
-                            {
-                                "destination": {"host": "example.com", "port": 443},
-                                "operation": "connect",
-                            }
-                        ],
-                        "limits": {
-                            "concurrent": 2,
-                            "requests": 10,
-                            "bytes": 1024,
-                            "lifetime_ms": 60_000,
-                            "idle_ms": 10_000,
-                        },
-                    },
-                }
-            )
-        )
+        policy.write_text(json.dumps({"reach": ["example.com"]}))
         alpha.command("egress", "put", "agent", "--file", policy)
         beta.refused("egress", "inspect", "agent", contains="not found")
         network = record_id(
@@ -243,7 +222,7 @@ def main():
         commit(alpha, "shell", "base")
         alpha.command("stop", "shell")
         alpha.command("rm", "shell")
-        beta.refused("image", "inspect", "base", contains="image is not imported")
+        beta.refused("image", "inspect", "base", contains="image not found")
         pool_file = root / "pool.toml"
         pool_file.write_text(
             'name = "warm"\nimage = "base"\nready = 0\nmax_total = 1\n'
@@ -255,7 +234,7 @@ def main():
         beta.refused("pool", "inspect", "warm", contains="not found")
         beta.refused("pool", "inspect", pool, contains="not found")
         # beta cannot build a pool on alpha's image either.
-        beta.refused("pool", "deploy", pool_file, contains="not cached")
+        beta.refused("pool", "deploy", pool_file, contains="has no image base")
         durable_file = root / "durable.toml"
         durable_file.write_text(
             'name = "rooms"\nimage = "base"\nport = 8080\negress = "none"\n'
@@ -267,7 +246,9 @@ def main():
         beta.refused("durable", "class", "inspect", "rooms", contains="not found")
         beta.refused("durable", "inspect", "rooms/r1", contains="not found")
         beta.refused("durable", "activate", "rooms/r1", contains="not found")
-        beta.refused("durable", "class", "create", durable_file, contains="not cached")
+        beta.refused(
+            "durable", "class", "create", durable_file, contains="has no image base"
+        )
         job_file = root / "job.toml"
         job_file.write_text(
             'name = "once"\nkind = "job"\nimage = "base"\negress = "none"\n'
@@ -396,20 +377,11 @@ def main():
             "--secret",
             "registry",
         )
-        # Alpha shares its imported fixture image with the cluster, so only the
-        # preparation the pull added counts.
-        before = {entry["preparation"]["id"] for entry in alpha.json("image", "ls")}
-        alpha.command("pull", image, timeout=600)
-        pulled = {
-            entry["preparation"]["id"] for entry in alpha.json("image", "ls")
-        } - before
-        assert pulled, "alpha has no image after its pull"
+        pulled = alpha.json("pull", image)["image"]
         anonymous = beta.execute("pull", image, expected=None)
         assert anonymous.returncode != 0, anonymous
-        assert not pulled & {
-            entry["preparation"]["id"] for entry in beta.json("image", "ls")
-        }
-        beta.refused("image", "inspect", image, contains="image is not imported")
+        beta.refused("image", "inspect", pulled, contains="image not found")
+        beta.refused("image", "inspect", image, contains="image not found")
         report.check("a private image is refused to a project without a login")
 
         alpha_viewer.refused("exec", "web", "--", "true", contains="may not")

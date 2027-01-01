@@ -1,0 +1,527 @@
+pub(crate) mod deletions;
+pub(crate) mod holders;
+mod listing;
+mod usage;
+
+use capsid_core::units::MIB;
+use capsid_database::{Resource, Result, StoreError, records, target::Target};
+use capsid_model::{
+    BucketId, Name, NodeId, ProjectId, RequestId, Valid,
+    bucket::{
+        self, Binding, Bucket, Conditions, CopyObject, Inspection, ListQuery, Listing, MAX_OBJECTS,
+        Object, Write,
+    },
+    cluster::Labels,
+    kind::Owned,
+    profile::Ceiling,
+    project::{Limit, Usage},
+    time::UnixMillis,
+    usage::{MILLI, Meter},
+};
+use capsid_protocol::ContentDigest;
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    controller::{
+        ControllerStore,
+        bindings::{self, Bound},
+        ledgers, measures,
+        metering::{self, Owner},
+        projects::{quota, terms_for},
+    },
+    named,
+    receipts::{self, RequestKind},
+    scope::{Scope, in_projects, in_scope},
+};
+
+const INSERT_BUCKET: &str =
+    "INSERT INTO buckets (id, project, name, record) VALUES (?1, ?2, ?3, ?4)";
+
+const DELETE_BUCKET: &str = "DELETE FROM buckets WHERE id = ?1";
+
+const LIST_BUCKETS: &str = concat!(
+    "SELECT record FROM buckets WHERE ",
+    in_scope!("?1"),
+    " ORDER BY name"
+);
+
+const OBJECT_BY_KEY: &str =
+    "SELECT record FROM bucket_objects WHERE bucket = ?1 AND object_key = ?2";
+
+const INSERT_OBJECT: &str = "
+    INSERT INTO bucket_objects (bucket, object_key, project, digest, bytes, record)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+
+const DELETE_OBJECT: &str = "DELETE FROM bucket_objects WHERE bucket = ?1 AND object_key = ?2";
+
+const DELETE_OBJECTS: &str = "DELETE FROM bucket_objects WHERE bucket = ?1";
+
+const COUNT_OBJECTS: &str = "SELECT COALESCE(SUM(objects), 0) FROM buckets WHERE project = ?1";
+
+const BUCKET_TOTALS: &str = "SELECT objects, bytes FROM buckets WHERE id = ?1";
+
+// An object whose blob no live worker holds.
+macro_rules! unreadable {
+    () => {
+        "NOT EXISTS (
+            SELECT 1 FROM blob_holders h JOIN blob_workers w ON w.node = h.node
+            WHERE h.project = bucket_objects.project AND h.digest = bucket_objects.digest
+                AND h.held = 1)"
+    };
+}
+
+const BUCKET_UNREADABLE: &str = concat!(
+    "SELECT COUNT(*) FROM bucket_objects WHERE bucket = ?1 AND ",
+    unreadable!()
+);
+
+const LIST_UNREADABLE: &str = concat!(
+    "SELECT project, COUNT(*) FROM bucket_objects WHERE ",
+    unreadable!(),
+    " GROUP BY project"
+);
+
+const PROJECT_HAS_BLOB: &str =
+    "SELECT EXISTS(SELECT 1 FROM bucket_objects WHERE project = ?1 AND digest = ?2)";
+
+const BUCKET_HAS_BLOB: &str =
+    "SELECT EXISTS(SELECT 1 FROM bucket_objects WHERE bucket = ?1 AND digest = ?2)";
+
+// A project's objects share equal blobs, so each counts once for it.
+const STORED_BYTES: &str = concat!(
+    "SELECT COALESCE(SUM(stored), 0) FROM buckets WHERE ",
+    in_projects!("?1")
+);
+
+const LIST_STORED: &str = "SELECT record, stored FROM buckets ORDER BY rowid";
+
+named::named!(Bucket {
+    id: BucketId,
+    resource: Bucket,
+    table: "buckets"
+});
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Receipt {
+    name: String,
+
+    bucket: BucketId,
+}
+
+// Who a bucket's meters bill.
+fn owner(bucket: &Bucket) -> Owner {
+    Owner::new(
+        bucket.project,
+        "bucket",
+        bucket.id,
+        bucket.name.as_str(),
+        &Labels::default(),
+    )
+}
+
+pub(crate) fn get_object(
+    connection: &Connection,
+    bucket: BucketId,
+    key: &str,
+) -> Result<Option<Object>> {
+    records::get(connection, OBJECT_BY_KEY, params![bucket, key])
+}
+
+// How many objects of each project have bytes that no live worker holds.
+pub(crate) fn unreadable(connection: &Connection) -> Result<Vec<(ProjectId, u64)>> {
+    records::rows(connection, LIST_UNREADABLE, [], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })
+}
+
+fn missing(bucket: &Bucket, key: &str) -> StoreError {
+    StoreError::missing(Resource::Object, format!("{}/{key}", bucket.name))
+}
+
+// Writes an object under a key, in the place of the one that has it.
+fn put_object(
+    connection: &Connection,
+    bucket: &Bucket,
+    object: &Object,
+    current: Option<&Object>,
+) -> Result<()> {
+    if let Some(current) = current {
+        remove_object(connection, bucket.project, current)?;
+    }
+
+    let (project, digest) = (bucket.project, &object.digest);
+    usage::paid(connection, project, digest, object.bytes, || {
+        records::execute(
+            connection,
+            INSERT_OBJECT,
+            params![
+                bucket.id,
+                object.key,
+                project,
+                digest,
+                object.bytes,
+                records::encode(object)?
+            ],
+        )?;
+        Ok(())
+    })?;
+    usage::added(connection, object)
+}
+
+fn remove_object(connection: &Connection, project: ProjectId, object: &Object) -> Result<()> {
+    usage::paid(connection, project, &object.digest, object.bytes, || {
+        records::execute(
+            connection,
+            DELETE_OBJECT,
+            params![object.bucket, object.key],
+        )?;
+        Ok(())
+    })?;
+    usage::removed(connection, object)?;
+    deletions::forget(connection, object.bucket, &object.key)
+}
+
+// Whether the project may keep an object under one more key.
+fn admit_key(connection: &Connection, bucket: &Bucket) -> Result<()> {
+    records::ensure_capacity(
+        connection,
+        COUNT_OBJECTS,
+        [bucket.project],
+        MAX_OBJECTS,
+        || {
+            StoreError::quota_exceeded(format!(
+                "a project keeps at most {MAX_OBJECTS} objects in its buckets"
+            ))
+        },
+    )
+}
+
+// Whether the project may keep an object of `bytes`: under the profile's
+// ceiling and, for bytes it doesn't hold yet, its `bucket_mib` quota at every
+// level.
+fn admit(
+    connection: &Connection,
+    home: Option<ProjectId>,
+    bucket: &Bucket,
+    digest: Option<&ContentDigest>,
+    bytes: u64,
+) -> Result<()> {
+    let project = bucket.project;
+    terms_for(connection, project, home)?.check_object(bytes.div_ceil(MIB))?;
+    let stored = match digest {
+        Some(digest) => records::exists(connection, PROJECT_HAS_BLOB, params![project, digest])?,
+        None => false,
+    };
+    if !stored {
+        let needed = Usage::from([(Limit::BucketMib, bytes.div_ceil(MIB))]);
+        quota::admit(connection, home, project, &needed)?;
+    }
+    Ok(())
+}
+
+// Whether a write that `conditions` refuse is a retry of the write that made
+// `current`, which then stands as its answer.
+fn written_by(
+    current: Option<&Object>,
+    request: Option<RequestId>,
+    digest: &ContentDigest,
+) -> bool {
+    current.is_some_and(|object| {
+        request.is_some() && object.request_id == request && object.digest == *digest
+    })
+}
+
+fn meter_write(connection: &Connection, bucket: &Bucket, now: UnixMillis) -> Result<()> {
+    let mut meters = metering::Ledger::open(connection)?;
+    meters.add(&owner(bucket), Meter::BucketWrites.into(), now, MILLI)?;
+    meters.write(connection)
+}
+
+// What the project and those below it keep in buckets.
+pub(crate) fn stored_mib(connection: &Connection, scope: Scope) -> Result<u64> {
+    quota::stored_mib(connection, STORED_BYTES, scope)
+}
+
+// Every bucket with the bytes it pays for, for the meter.
+pub(crate) fn sizes(connection: &Connection) -> Result<Vec<(Owner, u64)>> {
+    records::rows(connection, LIST_STORED, [], |row| {
+        Ok((row.get::<_, String>(0)?, row.get(1)?))
+    })?
+    .into_iter()
+    .map(|(bucket, bytes)| Ok((owner(&records::decode(&bucket)?), bytes)))
+    .collect()
+}
+
+pub(crate) fn pin(
+    connection: &Connection,
+    project: ProjectId,
+    bindings: &mut [Binding],
+) -> Result<()> {
+    Binding::validate_all(&*bindings)?;
+    for binding in bindings {
+        let bucket: Bucket =
+            named::find_named(connection, Scope::Project(project), binding.name.as_str())?;
+        if binding.bucket.is_some_and(|pinned| pinned != bucket.id) {
+            return Err(StoreError::conflict(format!(
+                "bucket {} no longer names its pinned bucket",
+                binding.name
+            )));
+        }
+
+        binding.bucket = Some(bucket.id);
+    }
+    Ok(())
+}
+
+pub(crate) fn check(
+    connection: &Connection,
+    project: ProjectId,
+    bindings: &[Binding],
+) -> Result<()> {
+    pin(connection, project, &mut bindings.to_vec())
+}
+
+impl ControllerStore {
+    pub fn create_bucket(
+        &mut self,
+        request: RequestId,
+        name: &Name,
+        now: UnixMillis,
+    ) -> Result<Bucket> {
+        bucket::validate_name(name)?;
+        let project = self.project();
+        let tx = self.connection.write()?;
+        if let Some(bucket) = receipts::replay(
+            &tx,
+            self.scope,
+            RequestKind::Bucket,
+            request,
+            |old: Receipt| (old.name == name.as_str()).then_some(old.bucket),
+        )? {
+            return named::find_id(&tx, &bucket);
+        }
+
+        named::ensure_free::<Bucket>(&tx, project, name.as_str())?;
+
+        quota::admit_record(&tx, self.home, project, Limit::Buckets)?;
+        let bucket = Bucket {
+            id: BucketId::new(),
+            project,
+            name: name.clone(),
+            created_by: self.actor.clone(),
+            created_at: now,
+        };
+        records::execute(
+            &tx,
+            INSERT_BUCKET,
+            params![bucket.id, project, name, records::encode(&bucket)?],
+        )?;
+        let receipt = Receipt {
+            name: name.to_string(),
+            bucket: bucket.id,
+        };
+        receipts::insert(&tx, self.scope, RequestKind::Bucket, request, &receipt, now)?;
+        tx.commit()?;
+        Ok(bucket)
+    }
+
+    pub fn list_buckets(&self) -> Result<Vec<Bucket>> {
+        records::list(&self.connection, LIST_BUCKETS, [self.scope.glob()])
+    }
+
+    pub fn find_bucket(&self, target: impl Into<Target<BucketId>>) -> Result<Bucket> {
+        named::find_named(&self.connection, self.scope, target)
+    }
+
+    pub fn inspect_bucket(&self, target: impl Into<Target<BucketId>>) -> Result<Inspection> {
+        let tx = self.connection.snapshot()?;
+        let bucket: Bucket = named::find_named(&tx, self.scope, target)?;
+        let (objects, bytes) = records::one_row(&tx, BUCKET_TOTALS, [bucket.id], |row| {
+            Ok((row.get::<_, u64>(0)?, row.get::<_, u64>(1)?))
+        })?;
+        Ok(Inspection {
+            owner: self.get_owner(Owned::Bucket(bucket.id))?,
+            unreadable: records::count(&tx, BUCKET_UNREADABLE, [bucket.id])?,
+            bucket,
+            objects,
+            bytes,
+        })
+    }
+
+    // Removes a bucket that nothing binds, with its objects; the controllers
+    // sweep the blobs that no other object names.
+    pub fn remove_bucket(&mut self, target: impl Into<Target<BucketId>>) -> Result<Bucket> {
+        let tx = self.connection.write()?;
+        let bucket: Bucket = named::find_named(&tx, self.scope, target)?;
+        bindings::ensure_unused(&tx, bucket.project, Bound::Bucket(bucket.id))?;
+        ledgers::check_bucket_unkept(&tx, &bucket)?;
+        deletions::forget_bucket(&tx, bucket.id)?;
+        records::execute(&tx, DELETE_OBJECTS, [bucket.id])?;
+        records::execute(&tx, DELETE_BUCKET, [bucket.id])?;
+        usage::recount(&tx, bucket.project)?;
+        measures::forget(&tx, &bucket.id.to_string())?;
+        tx.commit()?;
+        Ok(bucket)
+    }
+
+    // Refuses an object of `bytes` that the profile or the quota would refuse,
+    // before its bytes are sent, and answers the most one object may hold.
+    pub fn admit_bucket_object(
+        &self,
+        target: impl Into<Target<BucketId>>,
+        digest: Option<&ContentDigest>,
+        bytes: Option<u64>,
+    ) -> Result<(Bucket, u64)> {
+        let bucket = self.find_bucket(target)?;
+        if let Some(bytes) = bytes {
+            admit(&self.connection, self.home, &bucket, digest, bytes)?;
+        }
+
+        let terms = terms_for(&self.connection, bucket.project, self.home)?;
+        Ok((
+            bucket,
+            terms.ceiling(Ceiling::ObjectMib).saturating_mul(MIB),
+        ))
+    }
+
+    // Records an object whose blob a majority of its holders hold.
+    pub fn put_object(
+        &mut self,
+        target: impl Into<Target<BucketId>>,
+        write: Valid<Write>,
+        holders: &[NodeId],
+        request: Option<RequestId>,
+        now: UnixMillis,
+    ) -> Result<Object> {
+        let tx = self.connection.write()?;
+        let bucket: Bucket = named::find_named(&tx, self.scope, target)?;
+        let current = get_object(&tx, bucket.id, &write.key)?;
+        if let Err(error) = write.conditions.admit_write(current.as_ref()) {
+            if written_by(current.as_ref(), request, &write.digest) {
+                return current.ok_or_else(|| missing(&bucket, &write.key));
+            }
+            return Err(error.into());
+        }
+
+        if current.is_some() {
+            ledgers::check_unkept(&tx, &bucket, &write.key)?;
+        } else {
+            admit_key(&tx, &bucket)?;
+        }
+
+        admit(&tx, self.home, &bucket, Some(&write.digest), write.bytes)?;
+        let write = write.into_inner();
+        let object = Object {
+            bucket: bucket.id,
+            key: write.key,
+            digest: write.digest,
+            bytes: write.bytes,
+            content_type: write.content_type,
+            metadata: write.metadata,
+            written_at: now,
+            request_id: request,
+        };
+        put_object(&tx, &bucket, &object, current.as_ref())?;
+        holders::record(&tx, bucket.project, &object.digest, object.bytes, holders)?;
+        meter_write(&tx, &bucket, now)?;
+        tx.commit()?;
+        Ok(object)
+    }
+
+    // Writes another object's blob under a new key: no bytes move.
+    pub fn copy_object(
+        &mut self,
+        target: impl Into<Target<BucketId>>,
+        copy: Valid<CopyObject>,
+        request: Option<RequestId>,
+        now: UnixMillis,
+    ) -> Result<Object> {
+        let tx = self.connection.write()?;
+        let bucket: Bucket = named::find_named(&tx, self.scope, target)?;
+        let source_bucket: Bucket = named::find_named(
+            &tx,
+            Scope::Project(bucket.project),
+            copy.source_bucket.as_str(),
+        )?;
+        let source = get_object(&tx, source_bucket.id, &copy.source_key)?
+            .ok_or_else(|| missing(&source_bucket, &copy.source_key))?;
+        let current = get_object(&tx, bucket.id, &copy.key)?;
+        if let Err(error) = copy.conditions.admit_write(current.as_ref()) {
+            if written_by(current.as_ref(), request, &source.digest) {
+                return current.ok_or_else(|| missing(&bucket, &copy.key));
+            }
+            return Err(error.into());
+        }
+
+        if current.is_some() {
+            ledgers::check_unkept(&tx, &bucket, &copy.key)?;
+        } else {
+            admit_key(&tx, &bucket)?;
+        }
+
+        admit(&tx, self.home, &bucket, Some(&source.digest), source.bytes)?;
+        let copy = copy.into_inner();
+        let object = Object {
+            bucket: bucket.id,
+            key: copy.key,
+            digest: source.digest,
+            bytes: source.bytes,
+            content_type: copy.content_type.unwrap_or(source.content_type),
+            metadata: copy.metadata.unwrap_or(source.metadata),
+            written_at: now,
+            request_id: request,
+        };
+        put_object(&tx, &bucket, &object, current.as_ref())?;
+        meter_write(&tx, &bucket, now)?;
+        tx.commit()?;
+        Ok(object)
+    }
+
+    pub fn find_object(&self, target: impl Into<Target<BucketId>>, key: &str) -> Result<Object> {
+        let tx = self.connection.snapshot()?;
+        let bucket: Bucket = named::find_named(&tx, self.scope, target)?;
+        get_object(&tx, bucket.id, key)?.ok_or_else(|| missing(&bucket, key))
+    }
+
+    // Deletes the object, if there is one and the conditions hold. Returns
+    // what it deleted.
+    pub fn delete_object(
+        &mut self,
+        target: impl Into<Target<BucketId>>,
+        key: &str,
+        conditions: &Conditions,
+    ) -> Result<Option<Object>> {
+        bucket::validate_key(key)?;
+        let tx = self.connection.write()?;
+        let bucket: Bucket = named::find_named(&tx, self.scope, target)?;
+        let current = get_object(&tx, bucket.id, key)?;
+        conditions.admit_write(current.as_ref())?;
+        if let Some(object) = &current {
+            ledgers::check_unkept(&tx, &bucket, key)?;
+            remove_object(&tx, bucket.project, object)?;
+            tx.commit()?;
+        }
+        Ok(current)
+    }
+
+    pub fn list_objects(
+        &self,
+        target: impl Into<Target<BucketId>>,
+        query: &Valid<ListQuery>,
+    ) -> Result<Listing> {
+        let tx = self.connection.snapshot()?;
+        let bucket: Bucket = named::find_named(&tx, self.scope, target)?;
+        listing::list(&tx, bucket.id, query)
+    }
+
+    // Whether an object of the bucket names the blob, so a reader of the bucket
+    // may read it.
+    pub fn bucket_has_blob(&self, bucket: BucketId, digest: &ContentDigest) -> Result<bool> {
+        records::exists(&self.connection, BUCKET_HAS_BLOB, params![bucket, digest])
+    }
+}
+
+#[cfg(test)]
+mod tests;

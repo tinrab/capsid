@@ -1,0 +1,132 @@
+use std::{
+    fs::{self, OpenOptions},
+    os::unix::fs::{PermissionsExt, symlink},
+};
+
+use capsid_authority::Authority;
+use capsid_core::testing::Result;
+use capsid_host::StateRoot;
+use capsid_model::{
+    AttemptId, InstanceId,
+    management::{Observation, State},
+    time::UnixMillis,
+    worker::{CleanupState, WorkerRecord},
+};
+use capsid_store::{ControllerStore, testing::management::Fixture};
+use rusqlite::Connection;
+
+use super::*;
+
+#[test]
+fn test_every_existing_fence_blocks_without_parsing_it() -> Result {
+    let root = tempfile::tempdir()?;
+    let state = StateRoot::new(root.path());
+    let path = state.recovery_marker();
+    for bytes in [b"".as_slice(), b"partial", b"{\"schema_version\":999}"] {
+        fs::write(&path, bytes)?;
+        assert!(check(&state).is_err());
+        assert_eq!(fs::read(&path)?, bytes);
+    }
+    fs::remove_file(&path)?;
+    fs::create_dir(&path)?;
+    assert!(check(&state).is_err());
+    Ok(())
+}
+
+pub(crate) fn node() -> Result<tempfile::TempDir> {
+    let root = tempfile::tempdir()?;
+    let state_root = StateRoot::new(root.path());
+    // The state root of a real node is private; the daemon creates it that way.
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
+    fs::write(state_root.daemon_lock(), b"")?;
+    ControllerStore::open(&Authority::isolated(&state_root.controller_db())?)?;
+    capsid_worker_journal::WorkerJournal::open(&state_root.worker_db())?;
+    Ok(root)
+}
+
+#[test]
+fn test_inventory_preserves_the_fence_and_rejects_an_active_daemon_lock() -> Result {
+    let root = node()?;
+    let state = StateRoot::new(root.path());
+    fs::write(state.recovery_marker(), b"partial")?;
+    let report = inspect(&state)?;
+    assert!(report.quiescent && report.fenced);
+    assert_eq!(fs::read(state.recovery_marker())?, b"partial");
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(state.daemon_lock())?;
+    lock.try_lock()?;
+    assert!(inspect(&state).is_err());
+    Ok(())
+}
+
+#[test]
+fn test_controller_rollback_cannot_hide_a_completed_worker_attempt() -> Result {
+    let root = node()?;
+    let state = StateRoot::new(root.path());
+    let record = WorkerRecord {
+        instance: InstanceId::new(),
+        attempt: AttemptId::new(),
+        host_boot_id: capsid_host::boot_id()?,
+        supervisor: None,
+        observed: capsid_model::ObservedState::Stopped { outcome: None },
+        cleanup: CleanupState::TerminationConfirmed,
+    };
+    let mut worker = capsid_worker_journal::WorkerJournal::open(&state.worker_db())?;
+    worker.put_attempt(&record, UnixMillis::now())?;
+    let database_before = fs::read(state.worker_db())?;
+    let wal_before = fs::read(root.path().join("worker.db-wal"))?;
+    let report = inspect(&state)?;
+    assert!(!report.quiescent);
+    assert!(report.blockers.iter().any(|blocker| matches!(blocker, Blocker::UnrecognizedAttempt { attempt, .. } if *attempt == record.attempt)));
+    assert_eq!(fs::read(state.worker_db())?, database_before);
+    assert_eq!(fs::read(root.path().join("worker.db-wal"))?, wal_before);
+    Ok(())
+}
+
+#[test]
+fn test_unknown_database_versions_and_symlink_receipts_fail_closed() -> Result {
+    let root = node()?;
+    let state = StateRoot::new(root.path());
+    let worker = Connection::open(state.worker_db())?;
+    let version: u32 = worker.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    worker.pragma_update(None, "user_version", 999)?;
+    assert!(inspect(&state).is_err());
+    worker.pragma_update(None, "user_version", version)?;
+    fs::create_dir(root.path().join("disk-leases"))?;
+    symlink("missing", root.path().join("disk-leases/fake.json"))?;
+    assert!(inspect(&state).is_err());
+    Ok(())
+}
+
+#[test]
+fn test_offline_recovery_requires_management_release_after_vm_termination() -> Result {
+    let mut f = Fixture::create()?;
+    fs::set_permissions(f.root.path(), fs::Permissions::from_mode(0o700))?;
+    fs::write(StateRoot::new(f.root.path()).daemon_lock(), b"")?;
+    assert!(inspect(&StateRoot::new(f.root.path()))?.quiescent);
+    let (_, lease) = f.grant()?;
+    for state in [
+        State::Terminated {
+            error: None,
+            receipt: None,
+        },
+        State::Released {
+            error: None,
+            receipt: None,
+        },
+    ] {
+        let before = inspect(&StateRoot::new(f.root.path()))?;
+        assert!(!before.quiescent);
+        assert!(before.blockers.iter().any(|blocker| matches!(blocker,
+            Blocker::RemoteManagement { attempt, .. } if *attempt == lease.intent.id)));
+        f.worker.observe_management(&Observation {
+            id: lease.intent.id,
+            state,
+        })?;
+        f.send_observation()?;
+    }
+    assert!(inspect(&StateRoot::new(f.root.path()))?.quiescent);
+    Ok(())
+}
