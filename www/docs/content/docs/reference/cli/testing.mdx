@@ -51,6 +51,7 @@ capsid check sim [OPTIONS] --port <PORT> -- <PROGRAM>...
 | `--port PORT`         | required | 1 or more | The port at which every replica answers its clients                                                                             |
 | `--replicas REPLICAS` | `3`      | 1 or more | How many replicas the service has                                                                                               |
 | `--ledger LEDGER`     | none     |           | The ledger that the database keeps its data in; the replicas reach the one that holds its claim as `holder.NAME:PORT`           |
+| `--bucket BUCKET`     | none     |           | A bucket that every replica may read and write; repeat for several                                                              |
 | `--workers WORKERS`   | `3`      | 1 or more | How many workers to simulate                                                                                                    |
 | `--volume PATH`       | none     |           | A directory of this machine in whose place each replica finds a volume of its own, which `capsid fault lose-volumes` empties    |
 | `--for TIME`          | `2m`     |           | About how long each run takes, at most 1h                                                                                       |
@@ -94,6 +95,7 @@ capsid sim [OPTIONS] [-- <PROGRAM>...]
 | `--name NAME`               | `app`   |           | The name of the service, whose replicas are `NAME-0`, `NAME-1`, and so on                                                                              |
 | `--replicas REPLICAS`       | `1`     | 1 or more | How many replicas the service has                                                                                                                      |
 | `--ledger LEDGER`           | none    |           | A ledger that every replica may append to; repeat for several                                                                                          |
+| `--bucket BUCKET`           | none    |           | A bucket that every replica may read and write; repeat for several                                                                                     |
 | `--workers WORKERS`         | `3`     | 1 or more | How many workers to simulate                                                                                                                           |
 | `--handover-ms HANDOVER_MS` | `10000` |           | How long a replica that is to stop may take to hand over, in milliseconds                                                                              |
 | `--watch-stdin`             | none    |           | End once standard input closes, as it does when the program that started it ends                                                                       |

@@ -37,7 +37,8 @@ RETRY_INTERVAL = 0.02
 
 
 class Simulator:
-    """A cluster with one service, `name`, whose replicas append to `ledgers`.
+    """A cluster with one service, `name`, whose replicas append to `ledgers`, and
+    read and write `buckets`.
 
     With `program`, each replica runs it as a process of this machine, which
     listens at `port`; `ports` has the address of each here. In place of the
@@ -49,6 +50,7 @@ class Simulator:
     def __init__(
         self,
         ledgers: Iterable[str] = (),
+        buckets: Iterable[str] = (),
         replicas: int = 1,
         name: str = "app",
         workers: int = 3,
@@ -65,6 +67,8 @@ class Simulator:
         command += ["--handover-ms", str(round(handover * 1000))]
         for ledger in ledgers:
             command += ["--ledger", ledger]
+        for bucket in buckets:
+            command += ["--bucket", bucket]
         if port is not None:
             command += ["--port", str(port)]
         if volume is not None:

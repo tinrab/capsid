@@ -100,9 +100,9 @@ impl Worker {
             Streams::default(),
             Shards::new(root.clone(), Arc::new(link.clone())),
             gateway::Shared {
-                owners: Arc::new(link.clone()),
+                owners: Arc::new(link),
                 ledgers: ledgers.clone(),
-                holders: Arc::new(link),
+                holders: cluster.blob_holders(),
                 faults: faults.clone(),
                 labels: labels.clone(),
             },

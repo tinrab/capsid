@@ -81,11 +81,14 @@ pub struct Service {
     peer_stop: CancellationToken,
 
     controllers: Arc<ControllerConnections>,
+
+    holders: BlobHolders,
 }
 
 impl Service {
     pub fn new(root: StateRoot, authority: Authority) -> Self {
         Self {
+            holders: BlobHolders::new(root.clone()),
             controllers: Arc::new(ControllerConnections::new(&root)),
             root,
             keyring: authority.keyring(),
@@ -315,12 +318,14 @@ impl Service {
             .as_ref()
             .map(|listener| listener.connection.clone())
             .ok_or_else(|| Error::busy("the controller is starting"))?;
-        in_process::join(&connection, root).await
+        let joined = in_process::join(&connection, root).await?;
+        self.holders.add_in_process(joined.node(), root.clone());
+        Ok(joined)
     }
 
     // The workers that hold the blobs of buckets, as this host reaches them.
     pub fn blob_holders(&self) -> Arc<dyn Holders> {
-        Arc::new(BlobHolders::new(self.root.clone()))
+        Arc::new(self.holders.clone())
     }
 
     // What this controller answers connections with.

@@ -50,6 +50,9 @@ pub struct Options {
     // Ledgers that every replica may append to.
     pub ledgers: Vec<Name>,
 
+    // Buckets that every replica may read and write.
+    pub buckets: Vec<Name>,
+
     // How long a replica that is to stop may take to hand over.
     pub handover_ms: u64,
 

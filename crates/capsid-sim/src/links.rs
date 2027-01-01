@@ -9,10 +9,7 @@ use std::{
 use capsid_core::sync::lock;
 use capsid_durable_storage as durables;
 use capsid_error::{Error, Result};
-use capsid_guest_gateway::{
-    blobs::{HolderRequest, Holders, Stepping},
-    durables::{Opening, Owners},
-};
+use capsid_guest_gateway::durables::{Opening, Owners};
 use capsid_ledger_storage::{Ask, Bodies, Ledgers, Sequencers, Telling};
 use capsid_model::{
     NodeId,
@@ -68,28 +65,22 @@ impl Sequencers for Link {
     }
 }
 
-fn unsupported(what: &str) -> Error {
-    Error::unsupported(format!("the simulator has no {what}"))
+fn no_durables() -> Error {
+    Error::unsupported("the simulator has no durables")
 }
 
 impl Peers<durables::Message, durables::Reply> for Link {
     fn send(&self, _node: NodeId, _message: durables::Message) -> Sending<'_, durables::Reply> {
-        Box::pin(async { Err(unsupported("durables")) })
+        Box::pin(async { Err(no_durables()) })
     }
 }
 
 impl Owners for Link {
     fn open(&self, _owner: Endpoint, _call: ObjectCall) -> Opening<'_> {
-        Box::pin(async { Err(unsupported("durables")) })
+        Box::pin(async { Err(no_durables()) })
     }
 
     fn open_sandbox(&self, _node: NodeId, _call: SandboxCall) -> Opening<'_> {
-        Box::pin(async { Err(unsupported("durables")) })
-    }
-}
-
-impl Holders for Link {
-    fn step(&self, _holder: NodeId, _request: HolderRequest) -> Stepping<'_> {
-        Box::pin(async { Err(unsupported("bytes of buckets")) })
+        Box::pin(async { Err(no_durables()) })
     }
 }

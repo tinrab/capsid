@@ -4,7 +4,7 @@ description: What capsid sim runs, how programs and tests reach its replicas and
 ---
 
 `capsid sim` runs a cluster in one process on Linux, without root, KVM, or a network.
-The controller and what workers do for ledgers are the code that a real cluster runs.
+The controller and what workers do for ledgers and buckets are the code that a real cluster runs.
 Only the sandboxes are missing.
 Each replica is a socket that answers the [guest API](/docs/reference/guest-api) as inside a sandbox, and a test calls it in place of a program.
 With a program, the simulator starts it once for each replica, as a [process of your machine](#programs).
@@ -29,8 +29,8 @@ In Python, [`capsidpy.testing.Simulator`](/docs/reference/python-in-a-sandbox#te
 ## What it starts
 
 The cluster has a project with one service of `--replicas` replicas, named `app` unless you set `--name`.
-Each replica may append to every `--ledger`.
-With three workers, the default, each ledger has copies on three.
+Each replica may append to every `--ledger`, and read and write every `--bucket`.
+With three workers, the default, each ledger and each object of a bucket has copies on three.
 
 With `--json`, it prints one line once everything answers:
 
@@ -46,7 +46,7 @@ With `--json`, it prints one line once everything answers:
 | `api.sock`            | The [HTTP API](/docs/reference/http-api), for `capsid --socket` and the SDKs |
 | `NAME-N.sock`         | A link to the socket of the replica's attempt that runs now                  |
 | `controller`          | The state of the controller                                                  |
-| `worker-N`            | The state of a worker, with its copies of the ledgers                        |
+| `worker-N`            | The state of a worker, with its copies of the ledgers and the buckets        |
 
 - The directory has to be empty or missing.
   Without `--dir`, the simulator makes one and removes it at the end.
@@ -136,7 +136,7 @@ capsid --socket /tmp/orders-sim/api.sock fault kill workload/app/0
 ## What it leaves out
 
 - There's no image, no egress, and no CPU or memory limit.
-- The services have only ledgers and volumes: no durables, buckets, or functions.
+- The services have only ledgers, buckets, and volumes, and no durables or functions.
 - The faults `clock`, `disk_slow`, `disk_fail`, `disk_full`, and `lose_writes` have no effect.
   Without programs, neither has a `partition` or a `delay` between replicas, because nothing connects them.
 - It syncs its files like a real worker, but its workers share one disk, so it says nothing about how fast a cluster is.

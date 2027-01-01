@@ -49,6 +49,12 @@ pub(crate) struct SimArgs {
     )]
     ledger: Vec<Name>,
 
+    #[arg(
+        long,
+        help = "A bucket that every replica may read and write; repeat for several"
+    )]
+    bucket: Vec<Name>,
+
     #[arg(long, default_value = "3", help = "How many workers to simulate")]
     workers: NonZeroU8,
 
@@ -135,6 +141,7 @@ pub(crate) async fn run(args: SimArgs, output: Output) -> Result<ExitCode> {
         name: args.name,
         replicas: args.replicas,
         ledgers: args.ledger,
+        buckets: args.bucket,
         handover_ms: args.handover_ms,
         program: (!args.program.is_empty()).then_some(Program {
             argv: args.program,

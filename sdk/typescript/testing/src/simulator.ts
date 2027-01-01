@@ -34,6 +34,8 @@ const KILL_MS = 60_000;
 export interface SimulatorOptions {
   // The ledgers that every replica may append to.
   ledgers?: string[];
+  // The buckets that every replica may read and write.
+  buckets?: string[];
   replicas?: number;
   // The name of the service, `app` by default.
   name?: string;
@@ -81,12 +83,13 @@ export class Simulator {
 
   static async start(options: SimulatorOptions = {}): Promise<Simulator> {
     const { ledgers = [], replicas = 1, name = 'app', workers = 3, handover = 10 } = options;
-    const { program = [], port, volume } = options;
+    const { buckets = [], program = [], port, volume } = options;
     const binary = options.binary ?? process.env.CAPSID ?? 'capsid';
     const argv = ['--json', 'sim', '--watch-stdin'];
     argv.push('--name', name, '--replicas', String(replicas), '--workers', String(workers));
     argv.push('--handover-ms', String(Math.round(handover * 1000)));
     argv.push(...ledgers.flatMap((ledger) => ['--ledger', ledger]));
+    argv.push(...buckets.flatMap((bucket) => ['--bucket', bucket]));
     argv.push(...(port === undefined ? [] : ['--port', String(port)]));
     argv.push(...(volume === undefined ? [] : ['--volume', volume]));
     argv.push(...(program.length === 0 ? [] : ['--', ...program]));

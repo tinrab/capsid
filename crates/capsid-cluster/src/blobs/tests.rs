@@ -13,7 +13,7 @@ async fn step(holders: &BlobHolders, most: u64, step: BlobStep) -> Result<BlobRe
         step,
         voucher: None,
     };
-    Ok(serve(holders, request).await?)
+    Ok(serve(holders, &holders.root, request).await?)
 }
 
 #[tokio::test]

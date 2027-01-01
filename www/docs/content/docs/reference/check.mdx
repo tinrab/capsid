@@ -15,6 +15,7 @@ capsid check history history.jsonl
 
 - `run` tests a service that runs in your project, given by its name and port.
 - `sim` starts the program three times in the [simulator](/docs/reference/simulator) and tests that.
+  `--bucket` gives the replicas a bucket, and `--volume` each of them a [volume](/docs/reference/simulator#volumes).
 - `history` checks what other clients recorded.
 
 `run` and `sim` need no client in the database's language, because every database answers the same few requests.

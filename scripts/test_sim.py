@@ -3,8 +3,9 @@
 
 Two replicas of a service share ledgers. The suite makes and refuses writes,
 splits shards, takes claims away, kills a holder, and stops one that hands its
-shards over, through `capsidpy.Ledger`, `Replica`, and `SQLiteState`. A Node
-program does a part of it with `@capsidjs/sdk/guest`, on a simulator of its own.
+shards over, through `capsidpy.Ledger`, `Replica`, and `SQLiteState`. They share
+the objects of a bucket. A Node program does a part of it with
+`@capsidjs/sdk/guest`, on a simulator of its own.
 """
 
 import contextlib
@@ -128,7 +129,7 @@ seen.snapshot = Number(data) >= 1 + 2 + 3 + 4;
 const [left, right] = await holder.split(held, ['left', 'right']);
 await left.propose('5');
 await right.propose('7');
-seen.ended = await held.propose('1').catch((error) => error instanceof NotHolder);
+seen.ended = held.ended?.successors.length;
 await sim.kill(replicas.indexOf(holder));
 await holder.close().catch(() => {});
 await until(() => other.shard(left.number)?.holding && other.shard(right.number)?.holding);
@@ -276,6 +277,19 @@ def check_shards(report, sim):
     report.check(
         "the list has what changed",
         {shard.note for shard in changed.shards} >= {"a-m", "n-z"},
+    )
+
+
+def check_bucket(report, sim):
+    writer, reader = (capsidpy.Bucket("files", sim.guest(n)) for n in range(2))
+    data = os.urandom(3_000_000)
+    written = writer.put("tables/1", data)
+    read = sim.cli.output("bucket", "object", "get", "files", "tables/1", "-")
+    report.check(
+        "what a replica puts into a bucket is there for the others and the operator",
+        reader.get("tables/1") == data
+        and reader.head("tables/1") == written
+        and read == data,
     )
 
 
@@ -501,7 +515,7 @@ def check_typescript(report, args):
             "refused": seen["holder"],
             "holder": seen["holder"],
             "snapshot": True,
-            "ended": True,
+            "ended": 2,
             "after": [90, 37],
         },
     )
@@ -513,6 +527,7 @@ def main():
         started = time.monotonic()
         sim = Simulator(
             ledgers=["log", "split", "cut", "total", "sql", "moves"],
+            buckets=["files"],
             replicas=2,
             binary=str(args.capsid),
         )
@@ -520,6 +535,7 @@ def main():
         report["started_s"] = round(time.monotonic() - started, 2)
         check_ledger(report, sim)
         check_shards(report, sim)
+        check_bucket(report, sim)
         check_faults(report, sim)
         check_sqlite(report, sim)
         check_replica(report, sim)

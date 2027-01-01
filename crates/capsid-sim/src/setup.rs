@@ -8,8 +8,9 @@ use capsid_client::Client;
 use capsid_core::{Category, files, len_u64};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Name, RequestId,
+    RequestId,
     api::route,
+    bucket::{self, Bucket},
     image::{Image, Layer, ObjectSpec, version::Origin},
     ledger::{self, Ledger, Tail},
     private_network::{self, Network, NetworkSpec, ServicePort},
@@ -79,8 +80,8 @@ pub(crate) fn add_image(authority: &Authority, options: &Options) -> Result<()> 
     Ok(())
 }
 
-// Makes the ledgers and the service that `options` ask for, and waits until
-// all of it answers.
+// Makes the ledgers, the buckets, and the service that `options` ask for, and
+// waits until all of it answers.
 pub(crate) async fn deploy(api: &Path, options: &Options) -> Result<()> {
     let client = Client::new(api.to_owned());
     for name in &options.ledgers {
@@ -89,6 +90,16 @@ pub(crate) async fn deploy(api: &Path, options: &Options) -> Result<()> {
             spec: ledger::Spec::new(name.clone()),
         };
         while started(client.post::<_, Ledger>(route::LEDGERS, &request).await)?.is_none() {
+            time::sleep(RETRY_INTERVAL).await;
+        }
+    }
+
+    for name in &options.buckets {
+        let request = bucket::CreateRequest {
+            request_id: RequestId::new(),
+            name: name.clone(),
+        };
+        while started(client.post::<_, Bucket>(route::BUCKETS, &request).await)?.is_none() {
             time::sleep(RETRY_INTERVAL).await;
         }
     }
@@ -134,7 +145,16 @@ pub(crate) async fn deploy(api: &Path, options: &Options) -> Result<()> {
 }
 
 fn service(options: &Options) -> Result<workload::Spec> {
-    let bindings: Vec<_> = options.ledgers.iter().map(binding).collect();
+    let ledgers: Vec<_> = options
+        .ledgers
+        .iter()
+        .map(|ledger| json!({ "name": ledger, "access": "append", "assign": true }))
+        .collect();
+    let buckets: Vec<_> = options
+        .buckets
+        .iter()
+        .map(|bucket| json!({ "name": bucket, "access": "write" }))
+        .collect();
     let mut spec = json!({
         "name": options.name,
         "kind": "service",
@@ -142,7 +162,8 @@ fn service(options: &Options) -> Result<workload::Spec> {
         "replicas": options.replicas,
         "restart": "on_failure",
         "egress": "none",
-        "ledgers": bindings,
+        "ledgers": ledgers,
+        "buckets": buckets,
         "disruption": { "handover_ms": options.handover_ms },
     });
     if let Some(program) = &options.program {
@@ -179,10 +200,6 @@ fn network(options: &Options, service: ServicePort) -> Result<NetworkSpec> {
         addresses: BTreeMap::new(),
         imports: Vec::new(),
     })
-}
-
-fn binding(ledger: &Name) -> serde_json::Value {
-    json!({ "name": ledger, "access": "append", "assign": true })
 }
 
 // `None` while the API, the leader, or a sequencer starts.
