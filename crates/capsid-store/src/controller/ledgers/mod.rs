@@ -207,7 +207,7 @@ pub(crate) fn update(connection: &Connection, ledger: &Ledger, now: UnixMillis) 
 
 // Takes everything of a ledger but its record.
 fn remove(connection: &Connection, ledger: &mut Ledger, now: UnixMillis) -> Result<()> {
-    objects::forget(connection, ledger.id)?;
+    objects::forget_ledger(connection, ledger.id)?;
     shards::delete_shards(connection, ledger.id)?;
     LEDGER_KEYS.delete(connection, ledger.id)?;
     measures::forget(connection, &ledger.id.to_string())?;

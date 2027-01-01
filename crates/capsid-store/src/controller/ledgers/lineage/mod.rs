@@ -60,18 +60,18 @@ pub(crate) fn known_end(shard: &Shard) -> Option<&End> {
 
 // What decides whether a shard may go.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Place<'a> {
-    pub parent: Option<Parent>,
+struct Place<'a> {
+    parent: Option<Parent>,
 
-    pub opened: bool,
+    opened: bool,
 
-    pub epoch: u64,
+    epoch: u64,
 
     // All of them, by the word of its sequencer.
-    pub successors: Option<&'a [u32]>,
+    successors: Option<&'a [u32]>,
 
     // A majority of its replicas hold a snapshot of its own.
-    pub saved: bool,
+    saved: bool,
 }
 
 impl<'a> Place<'a> {
@@ -90,7 +90,7 @@ impl<'a> Place<'a> {
 
 // What becomes of a shard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Fate {
+enum Fate {
     Stays,
 
     // It ended, and nothing follows from its entries any more.
@@ -102,7 +102,7 @@ pub(crate) enum Fate {
 
 // What becomes of shard `number`, by the shards of its ledger that are there. A
 // parent or a successor that isn't there may only be unknown yet.
-pub(crate) fn fate(number: u32, shards: &BTreeMap<u32, Place<'_>>) -> Fate {
+fn fate(number: u32, shards: &BTreeMap<u32, Place<'_>>) -> Fate {
     let Some(shard) = shards.get(&number) else {
         return Fate::Stays;
     };
@@ -182,10 +182,10 @@ pub(crate) fn is_named(
 }
 
 fn remove(connection: &Connection, shard: &mut Shard, now: UnixMillis) -> Result<()> {
-    objects::release(connection, shard.id)?;
+    objects::forget_shard(connection, shard.id)?;
     delete_position(connection, shard.id)?;
     readers::forget_shard(connection, shard.id)?;
-    assignment::delete(connection, shard.id)?;
+    assignment::forget_shard(connection, shard.id)?;
     shard.state = ShardState::Removed;
     shard.holder = None;
     shard.sequencer = None;
@@ -193,7 +193,9 @@ fn remove(connection: &Connection, shard: &mut Shard, now: UnixMillis) -> Result
     shard.previous.clear();
     shard.segments.clear();
     shard.snapshots.clear();
+    shard.restoring = false;
     shard.stopped = None;
+    shard.recovering = None;
     shard.waiting = None;
     update_shard(connection, shard, now)
 }

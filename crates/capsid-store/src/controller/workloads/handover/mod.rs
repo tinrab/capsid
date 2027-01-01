@@ -209,10 +209,9 @@ impl ControllerStore {
             }
         }
 
-        let Some((HandoverStage::Shards, deadline_at)) = next(&tx, &old, 0, now)? else {
+        let Some((stage @ HandoverStage::Shards, deadline_at)) = next(&tx, &old, 0, now)? else {
             return Ok(true);
         };
-        let stage = HandoverStage::Shards;
         record(&tx, &mut old, StopReason::Update, stage, deadline_at, now)?;
         tx.commit()?;
         Ok(false)

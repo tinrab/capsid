@@ -342,11 +342,41 @@ fn test_kept_snapshots_hold_back_the_trim_and_the_oldest_goes_first() -> Result 
     Ok(())
 }
 
+// The log's later entries would otherwise win a claim over a log that has all.
+#[test]
+fn test_a_log_without_its_first_chunk_goes_on_only_from_a_snapshot() -> Result {
+    for saved in [false, true] {
+        let directory = tempfile::tempdir()?;
+        let mut store = open(directory.path(), 1)?;
+        let written: Vec<Entry> = (1..=6)
+            .map(|index| Entry {
+                index,
+                generation: 1,
+                data: vec![1; bytes_usize(2 * MIB)],
+            })
+            .collect();
+        store.append(1, batch(None, &written, 0, 0))?;
+        if saved {
+            put_snapshot(&mut store, 1, 5)?;
+        }
+        fs::remove_file(store.chunk_path(1))?;
+        drop(store);
+
+        let mut store = open(directory.path(), 2)?;
+        assert!(store.state().damaged);
+        store.accept_loss()?;
+        assert!(!store.state().damaged);
+        let kept = if saved { vec![(6, 1)] } else { Vec::new() };
+        assert_eq!(indexes(&store)?, kept);
+        assert_eq!(store.last(), saved.then(|| position(6, 1)));
+    }
+    Ok(())
+}
+
 #[test]
 fn test_a_snapshot_with_the_wrong_digest_is_refused() -> Result {
     let directory = tempfile::tempdir()?;
-    let store = open(directory.path(), 1)?;
-    let mut store = store;
+    let mut store = open(directory.path(), 1)?;
     let meta = SnapshotMeta {
         index: 1,
         generation: 1,

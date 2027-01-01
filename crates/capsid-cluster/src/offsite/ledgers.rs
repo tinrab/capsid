@@ -14,8 +14,8 @@ use capsid_host::with_deadline;
 use capsid_model::{
     LedgerId, RequestId, ShardId,
     ledger::{
-        Answer, Call, EntryHeader, MAX_PAGE_ENTRIES, PageHeader, SNAPSHOT_PART_BYTES, Shard,
-        ShardState, SnapshotObject, SnapshotRef, Tail,
+        Answer, Call, EntryHeader, MAX_PAGE_ENTRIES, PageHeader, Parent, SNAPSHOT_PART_BYTES,
+        Shard, ShardState, SnapshotObject, SnapshotRef, Tail,
     },
     time::UnixMillis,
 };
@@ -413,25 +413,32 @@ impl Reading<'_> {
     }
 }
 
-// What the backup has of a shard. One that took over from another after that was
-// copied is empty in it, and its state is what the other one's copy has.
+// What the backup has of a shard. One that took over after the backup from a
+// shard in it, or from one that did, comes back empty, and its state is what the
+// copy of that shard has.
 async fn copy_of(filling: &Filling<'_>, shard: &Shard) -> Result<Option<LedgerCopy>> {
     let ledgers = &filling.catalog.ledgers;
     if let Some(copy) = ledgers.get(&shard.id) {
         return Ok(Some(copy.clone()));
     }
 
-    let Some(parent) = shard.parent else {
-        return Ok(None);
-    };
     let ledger = shard.ledger;
-    let ahead = with_store(filling.authority, move |store| {
-        Ok(store.numbered_shard(ledger, parent.shard)?)
-    })
-    .await?;
-    Ok(ahead
-        .filter(|ahead| ledgers.contains_key(&ahead.id))
-        .map(|_| LedgerCopy::default()))
+    let mut parent = shard.parent;
+    while let Some(Parent { shard: number, .. }) = parent {
+        let ahead = with_store(filling.authority, move |store| {
+            Ok(store.numbered_shard(ledger, number)?)
+        })
+        .await?;
+        let Some(ahead) = ahead else {
+            return Ok(None);
+        };
+        if ledgers.contains_key(&ahead.id) {
+            return Ok(Some(LedgerCopy::default()));
+        }
+
+        parent = ahead.parent;
+    }
+    Ok(None)
 }
 
 // Fills a shard that no worker has any more; not yet if it still waits for new

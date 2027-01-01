@@ -484,9 +484,13 @@ fn test_objects_a_snapshot_keeps_cannot_change_until_no_snapshot_names_them() ->
         .ok_or("page/3 has another ETag")?;
     let kept = store.find_object(bucket.id, "page/3")?;
     store.keep_snapshot_objects(ledger.id, 0, 9, &[object("page/3", kept.etag())], NOW)?;
-    // One of a holder that lost its claim keeps what it names beside that.
+    // One of a holder that lost its claim keeps what it names beside that, also
+    // once the newer one turns out never to have arrived.
     let old = store.find_object(bucket.id, "page/2")?;
-    store.keep_snapshot_objects(ledger.id, 0, 8, &[object("page/2", old.etag())], NOW)?;
+    let both = [object("page/2", old.etag()), object("page/3", kept.etag())];
+    store.keep_snapshot_objects(ledger.id, 0, 8, &both, NOW)?;
+    report_snapshots(&mut store, &shard, 4, 1, &[7, 8], later)?;
+    store.reap_removed(later)?;
     for key in ["page/2", "page/3"] {
         let delete = store.delete_object(bucket.id, key, &Conditions::default());
         assert_eq!(refusal(delete), Some(Category::Conflict));

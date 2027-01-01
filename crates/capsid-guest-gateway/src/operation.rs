@@ -126,8 +126,8 @@ pub enum GuestOperation {
     },
 
     // Which shards of the ledger `ledger` the replica should have, whose binding
-    // sets `assign`; waits while the list's version is still `after`. The time
-    // is of the clock that counts since its host started.
+    // sets `assign`; waits while the list's version is still `after`. It asked
+    // `asked_ms` milliseconds after its host started.
     Shards {
         ledger: Name,
 

@@ -225,11 +225,7 @@ fn check_delay(ms: u32) -> Result<()> {
 
 fn check_sides(between: &[Target], and: &[Target]) -> Result<()> {
     for side in [between, and] {
-        if side.is_empty() || side.len() > MAX_TARGETS {
-            return Err(Error::invalid(format!(
-                "each side names 1 to {MAX_TARGETS} targets"
-            )));
-        }
+        range::check("targets of each side", side.len(), 1..=MAX_TARGETS)?;
     }
     Ok(())
 }

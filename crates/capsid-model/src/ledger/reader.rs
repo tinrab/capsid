@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Name, Validate,
     error::{Error, Result},
-    ledger::{Assignment, MAX_REQUEST_SHARDS},
+    ledger::{Assignment, many::MAX_REQUEST_SHARDS},
 };
 
 // How far a named reader is in a shard: it doesn't need the entries through

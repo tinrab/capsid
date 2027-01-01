@@ -226,7 +226,7 @@ impl ControllerStore {
                 }
 
                 let spec = claim.volume(owner.volume_name()?, template.launch.runtime);
-                let Owner { claim: name, .. } = owner.clone();
+                let name = owner.claim.clone();
                 let input = VolumeInput {
                     spec: Valid::create(spec)?,
                     backup: None,

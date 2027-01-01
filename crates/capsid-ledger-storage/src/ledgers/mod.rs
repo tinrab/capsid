@@ -227,7 +227,7 @@ impl Ledgers {
         lock(&self.0.state).node
     }
 
-    pub fn route_of(&self, shard: ShardId) -> Option<ShardRoute> {
+    fn route_of(&self, shard: ShardId) -> Option<ShardRoute> {
         Some(self.kept(shard)?.route)
     }
 
@@ -249,6 +249,7 @@ impl Ledgers {
     pub fn route(&self, node: NodeId, routes: &Routes) -> Result<()> {
         let mut starts = Vec::new();
         let mut settled = Vec::new();
+        let mut ended = Vec::new();
         let kept: BTreeSet<ShardId>;
         let left: BTreeMap<ShardId, Arc<Mutex<SegmentStore>>>;
         {
@@ -291,7 +292,7 @@ impl Ledgers {
                     }
                     true
                 } else {
-                    running.sequencer.stop();
+                    ended.push(Arc::clone(running));
                     false
                 }
             });
@@ -318,7 +319,12 @@ impl Ledgers {
                 .collect();
         }
 
-        // Waits for each shard's store, so not under the lock of all of them.
+        // These wait for an append that is being written, so not under the lock of
+        // all shards.
+        for sequencing in ended {
+            sequencing.sequencer.stop();
+        }
+
         for sequencing in settled {
             sequencing.sequencer.settle();
         }

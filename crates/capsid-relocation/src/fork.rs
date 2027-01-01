@@ -122,6 +122,8 @@ fn template(
 
     spec.private_network = attachment(store, &spec, request.network.as_deref())?;
     limit_ledgers(&mut spec.ledgers, &request.append_ledgers)?;
+    // No replica of the service takes a fork's place.
+    spec.rebuild = None;
     Ok(spec)
 }
 

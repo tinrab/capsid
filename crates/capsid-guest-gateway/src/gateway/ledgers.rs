@@ -32,9 +32,9 @@ use crate::{
     },
 };
 
-// Room for the notes of as many shards as one request creates, and for the
-// numbers of all that a ledger may have.
-const MAX_SHARDS_BODY: usize = bytes_usize(128 * KIB);
+// Room for the notes of as many shards as one request creates, also if JSON
+// escapes most of them, and for the numbers of all that a ledger may have.
+const MAX_SHARDS_BODY: usize = bytes_usize(512 * KIB);
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]

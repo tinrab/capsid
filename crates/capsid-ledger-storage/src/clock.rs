@@ -1,3 +1,5 @@
+#[cfg(test)]
+use capsid_core::millis;
 use capsid_model::time::UnixMillis;
 
 #[cfg(not(test))]
@@ -17,6 +19,5 @@ pub(crate) fn now() -> UnixMillis {
 
     let now = Instant::now();
     let (start, at) = START.get_or_init(|| (now, UnixMillis::now()));
-    let passed = now.saturating_duration_since(*start).as_millis();
-    UnixMillis::from_ms(at.as_ms() + u64::try_from(passed).unwrap_or_default())
+    UnixMillis::from_ms(at.as_ms() + millis(now.saturating_duration_since(*start)))
 }

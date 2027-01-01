@@ -77,7 +77,7 @@ impl CallFaults {
     }
 
     // Whether the caller doesn't hear of this write, which was done.
-    pub fn loses_answer(&self, caller: Party, called: Party) -> bool {
+    pub(crate) fn loses_answer(&self, caller: Party, called: Party) -> bool {
         let losing = self.find(caller, called, |effect| match effect {
             CallEffect::LoseAnswer { one_in } => Some(one_in),
             _ => None,

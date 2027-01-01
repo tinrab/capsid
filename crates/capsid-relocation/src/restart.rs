@@ -42,11 +42,13 @@ pub fn poll(context: &mut Context<'_>, sweep: bool) -> Result<()> {
         }
 
         // Another replica takes its place.
-        if let Some(InstanceFault {
-            action: InstanceAction::LoseVolumes { .. },
-            ..
-        }) = instance.fault
-        {
+        if matches!(
+            instance.fault,
+            Some(InstanceFault {
+                action: InstanceAction::LoseVolumes { .. },
+                ..
+            })
+        ) {
             continue;
         }
 

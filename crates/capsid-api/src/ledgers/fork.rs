@@ -29,6 +29,9 @@ const COPY_TIMEOUT: Duration = Duration::from_mins(2);
 
 const COPY_RETRY_INTERVAL: Duration = Duration::from_millis(500);
 
+// Who an unexpected reply comes from.
+const SEQUENCER: &str = "the ledger's sequencer";
+
 pub(crate) async fn fork(state: &ApiState, source: Ledger, request: ForkRequest) -> Result<Ledger> {
     let operator = Operator {
         state: state.clone(),
@@ -235,14 +238,14 @@ async fn shards(operator: &Operator, ledger: LedgerId) -> Result<Vec<Shard>> {
 async fn tail(operator: &Operator, shard: Numbered) -> Result<Tail> {
     match shard.send(operator, Call::Tail, Vec::new()).await? {
         (Answer::Tail(tail), _) => Ok(tail),
-        _ => Err(Error::unexpected_reply("the ledger's sequencer")),
+        _ => Err(Error::unexpected_reply(SEQUENCER)),
     }
 }
 
 async fn snapshots(operator: &Operator, shard: Numbered) -> Result<Vec<SnapshotRef>> {
     match shard.send(operator, Call::Snapshots, Vec::new()).await? {
         (Answer::Snapshots { snapshots }, _) => Ok(snapshots),
-        _ => Err(Error::unexpected_reply("the ledger's sequencer")),
+        _ => Err(Error::unexpected_reply(SEQUENCER)),
     }
 }
 
@@ -284,7 +287,7 @@ impl Copy<'_> {
             let (Answer::Page(page), mut bodies) =
                 self.source.send(self.operator, read, Vec::new()).await?
             else {
-                return Err(Error::unexpected_reply("the ledger's sequencer"));
+                return Err(Error::unexpected_reply(SEQUENCER));
             };
             if page.trimmed.is_some() {
                 return Err(Error::conflict(format!(
@@ -308,7 +311,7 @@ impl Copy<'_> {
             let import = Call::ImportEntries { entries };
             match self.fork.send(self.operator, import, bodies).await? {
                 (Answer::Imported { next: after }, _) => next = after,
-                _ => return Err(Error::unexpected_reply("the ledger's sequencer")),
+                _ => return Err(Error::unexpected_reply(SEQUENCER)),
             }
         }
 
@@ -339,7 +342,7 @@ impl Copy<'_> {
                 _ => error,
             });
             let (Answer::SnapshotPart { .. }, bodies) = part? else {
-                return Err(Error::unexpected_reply("the ledger's sequencer"));
+                return Err(Error::unexpected_reply(SEQUENCER));
             };
             // no-slop-allow: no-discarded-error -- the error is the bodies themselves, and the message says what was wrong
             let [data] = <[Vec<u8>; 1]>::try_from(bodies)
@@ -366,7 +369,7 @@ impl Copy<'_> {
                 (Answer::Part { offset: taken }, _) if !last && taken == offset + size => {
                     offset = taken;
                 }
-                _ => return Err(Error::unexpected_reply("the ledger's sequencer")),
+                _ => return Err(Error::unexpected_reply(SEQUENCER)),
             }
         }
     }

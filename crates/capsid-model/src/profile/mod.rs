@@ -89,13 +89,13 @@ named_enum! {
         DurableAlarmMs = "durable_alarm_ms",
         // WebSockets that one script durable holds.
         DurableSockets = "durable_sockets",
-        // What one ledger may store, snapshots included.
+        // What one shard of a ledger may store, snapshots included.
         LedgerStorageMib = "ledger_storage_mib",
-        // One append to a ledger.
+        // One entry of a ledger.
         LedgerEntryKib = "ledger_entry_kib",
-        // Appends a second to one ledger.
+        // Appends a second to one shard of a ledger.
         LedgerAppendRate = "ledger_append_rate",
-        // One snapshot of a ledger.
+        // One snapshot of a shard.
         LedgerSnapshotMib = "ledger_snapshot_mib",
     }
 }
@@ -1027,8 +1027,8 @@ impl Terms {
         self.check(Ceiling::FunctionSleepMs, ms)
     }
 
-    // Fills in what a ledger may store when its spec leaves it out, and
-    // refuses more than the ceiling.
+    // Fills in what each shard of a ledger may store when its spec leaves it
+    // out, and refuses more than the ceiling.
     pub fn admit_ledger(&self, spec: &mut ledger::Spec) -> Result<()> {
         spec.max_mib = self
             .resolve(Ceiling::LedgerStorageMib, spec.max_mib.map(u64::from))?

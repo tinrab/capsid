@@ -23,8 +23,8 @@ pub use self::{
         check_claim_data,
     },
     many::{
-        AppendOutcome, AppendTo, MAX_REQUEST_SHARDS, ReadFrom, ReadOutcome, ReadRequest,
-        ShardAppend, ShardFailure, ShardRead, ShardTail, TailOutcome, TailRequest, check_appends,
+        AppendOutcome, AppendTo, ReadFrom, ReadOutcome, ReadRequest, ShardAppend, ShardFailure,
+        ShardRead, ShardTail, TailOutcome, TailRequest,
     },
     reader::{Reader, ReaderPosition, ReaderReport, ShardReader},
     shard::{
@@ -43,14 +43,14 @@ use crate::{
 };
 
 // Ledgers in the whole cluster.
-pub const MAX_LEDGERS: u64 = 4096;
+pub(crate) const MAX_LEDGERS: u64 = 4096;
 
 // Shards in the whole cluster.
-pub const MAX_CLUSTER_SHARDS: u64 = 16_384;
+pub(crate) const MAX_CLUSTER_SHARDS: u64 = 16_384;
 
 // Shards that a ledger may have at a time, unless its spec says otherwise, and
 // the most that a spec may allow.
-pub const DEFAULT_MAX_SHARDS: u32 = 256;
+const DEFAULT_MAX_SHARDS: u32 = 256;
 
 pub(crate) const MAX_MAX_SHARDS: u32 = 8192;
 
@@ -193,7 +193,9 @@ impl Binding {
     }
 
     // Refuses what only the replicas of a service can have.
-    pub fn check_outside_service<'a>(bindings: impl IntoIterator<Item = &'a Self>) -> Result<()> {
+    pub(crate) fn check_outside_service<'a>(
+        bindings: impl IntoIterator<Item = &'a Self>,
+    ) -> Result<()> {
         for binding in bindings {
             if binding.assign {
                 return Err(Error::invalid(

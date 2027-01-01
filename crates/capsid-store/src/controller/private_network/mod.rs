@@ -97,7 +97,6 @@ named::named!(Network {
 });
 
 // What an instance is to the callers of its services.
-#[derive(Clone)]
 struct PrivateRole {
     // `None` for one whose workload doesn't run, and for a publisher, which has
     // no part in private networks.

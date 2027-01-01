@@ -306,6 +306,7 @@ pub(crate) fn update_shard(
 // entries once no route names them.
 pub(crate) fn delete_shards(connection: &Connection, ledger: LedgerId) -> Result<()> {
     readers::forget_ledger(connection, ledger)?;
+    assignment::forget_ledger(connection, ledger)?;
     records::execute(connection, DELETE_POSITIONS, [ledger])?;
     records::execute(connection, DELETE_SHARDS, [ledger])?;
     Ok(())
@@ -335,22 +336,28 @@ pub(crate) fn delete_position(connection: &Connection, shard: ShardId) -> Result
     Ok(())
 }
 
-// Adds `count` shards to a ledger.
-pub(crate) fn grow(
+// Adds the shards that `request` asks for to a ledger.
+fn add_shards(
     connection: &Connection,
     ledger: &mut Ledger,
-    count: u32,
-    complete: impl Fn(usize, &mut Shard),
+    request: RequestId,
+    new: &[NewShard],
+    now: UnixMillis,
 ) -> Result<Vec<Shard>> {
     let first = ledger.next_shard;
     let next = first
-        .checked_add(count)
+        .checked_add(to_u32(new.len(), "new shards")?)
         .ok_or_else(|| StoreError::quota_exceeded("the numbers of the ledger's shards ran out"))?;
     let mut shards = Vec::new();
-    for (index, number) in (first..next).enumerate() {
-        let mut shard = new_shard(ledger, number);
-        complete(index, &mut shard);
+    for (number, new) in (first..next).zip(new) {
+        let mut shard = Shard {
+            note: new.note.clone(),
+            parent: new.parent,
+            request_id: Some(request),
+            ..new_shard(ledger, number)
+        };
         insert_shard(connection, &mut shard)?;
+        events::record(connection, None, &shard, now)?;
         shards.push(shard);
     }
 
@@ -436,16 +443,7 @@ impl ControllerStore {
             Limit::LedgerShards,
             len_u64(new.len()),
         )?;
-        let count = to_u32(new.len(), "new shards")?;
-        let shards = grow(&tx, &mut ledger, count, |index, shard| {
-            shard.note.clone_from(&new[index].note);
-            shard.parent = new[index].parent;
-            shard.request_id = Some(request);
-        })?;
-        for shard in &shards {
-            events::record(&tx, None, shard, now)?;
-        }
-
+        let shards = add_shards(&tx, &mut ledger, request, new, now)?;
         update(&tx, &ledger, now)?;
         tx.commit()?;
         Ok(shards)

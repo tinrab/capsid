@@ -27,14 +27,18 @@ const NEWEST_KEPT: &str = "SELECT snapshot FROM ledger_kept WHERE shard = ?1";
 
 const PUT_KEPT: &str = "
     INSERT INTO ledger_kept (shard, snapshot, kept_at) VALUES (?1, ?2, ?3)
-    ON CONFLICT(shard) DO UPDATE SET snapshot = excluded.snapshot, kept_at = excluded.kept_at";
+    ON CONFLICT(shard) DO UPDATE SET
+        snapshot = MAX(snapshot, excluded.snapshot), kept_at = excluded.kept_at";
 
 const LIST_KEPT_OBJECTS: &str =
-    "SELECT bucket, object_key, until FROM ledger_objects WHERE shard = ?1";
+    "SELECT bucket, object_key, since, until FROM ledger_objects WHERE shard = ?1";
 
-const INSERT_LEDGER_OBJECT: &str = "
+// Without an `until` on either side, the longest of both has none.
+const PUT_LEDGER_OBJECT: &str = "
     INSERT INTO ledger_objects (shard, bucket, object_key, since, until)
-    VALUES (?1, ?2, ?3, ?4, ?5)";
+    VALUES (?1, ?2, ?3, ?4, ?5)
+    ON CONFLICT(shard, bucket, object_key) DO UPDATE SET
+        since = MIN(since, excluded.since), until = MAX(until, excluded.until)";
 
 const SET_UNTIL: &str = "
     UPDATE ledger_objects SET until = ?4
@@ -64,13 +68,16 @@ const END_OBJECTS: &str = "
 const DELETE_OLDER_OBJECTS: &str = "DELETE FROM ledger_objects WHERE shard = ?1 AND until <= ?2";
 
 // What only snapshots name that were announced before `?1` and that no shard says
-// it has. A shard that comes back from a backup says so at the end.
+// it has. A new sequencer, as after a restore, has to report first, and a shard
+// that comes back from a backup says so at the end.
 const DELETE_OVERDUE_OBJECTS: &str = "
     DELETE FROM ledger_objects
     WHERE until IS NULL AND EXISTS (
         SELECT 1 FROM ledger_kept k
-        LEFT JOIN ledger_shards s ON s.id = k.shard
+        JOIN ledger_shards s ON s.id = k.shard
+        JOIN ledger_positions p ON p.shard = k.shard
         WHERE k.shard = ledger_objects.shard AND k.kept_at <= ?1
+            AND json_extract(p.record, '$.generation') = json_extract(s.record, '$.generation')
             AND COALESCE(json_extract(s.record, '$.restoring'), 0) = 0
             AND ledger_objects.since > (
                 SELECT COALESCE(MAX(json_extract(kept.value, '$.index')), 0)
@@ -145,13 +152,13 @@ pub(crate) fn sweep_overdue(connection: &Connection, now: UnixMillis) -> Result<
 }
 
 // Lets go of everything that a shard's snapshots named.
-pub(crate) fn release(connection: &Connection, shard: ShardId) -> Result<()> {
+pub(crate) fn forget_shard(connection: &Connection, shard: ShardId) -> Result<()> {
     records::execute(connection, DELETE_SHARD_OBJECTS, [shard])?;
     records::execute(connection, DELETE_SHARD_KEPT, [shard])?;
     Ok(())
 }
 
-pub(crate) fn forget(connection: &Connection, ledger: LedgerId) -> Result<()> {
+pub(crate) fn forget_ledger(connection: &Connection, ledger: LedgerId) -> Result<()> {
     records::execute(connection, DELETE_LEDGER_OBJECTS, [ledger])?;
     records::execute(connection, DELETE_LEDGER_KEPT, [ledger])?;
     Ok(())
@@ -190,7 +197,8 @@ fn named_objects(
 
 // Keeps what the snapshot of `shard` at `index` names, by writing how that
 // differs from the newest one before. A snapshot behind the newest, such as one of
-// a holder that lost its claim, only adds: what the newest names stays kept.
+// a holder that lost its claim or of a shard that lost its end, only adds: what
+// the newest names stays kept.
 fn keep(
     connection: &Connection,
     shard: ShardId,
@@ -200,38 +208,36 @@ fn keep(
 ) -> Result<()> {
     let newest: Option<u64> = records::value(connection, NEWEST_KEPT, [shard])?;
     let ahead = newest.is_none_or(|newest| index > newest);
-    let mut kept: BTreeMap<(BucketId, String), Option<u64>> =
+    let mut kept: BTreeMap<(BucketId, String), (u64, Option<u64>)> =
         records::rows(connection, LIST_KEPT_OBJECTS, [shard], |row| {
-            Ok(((row.get(0)?, row.get(1)?), row.get(2)?))
+            Ok(((row.get(0)?, row.get(1)?), (row.get(2)?, row.get(3)?)))
         })?
         .into_iter()
         .collect();
     let until = (!ahead).then_some(index + 1);
     for (bucket, key) in named {
-        match kept.remove(&(bucket, key.clone())) {
-            None => {
-                records::execute(
-                    connection,
-                    INSERT_LEDGER_OBJECT,
-                    params![shard, bucket, key, index, until],
-                )?;
-            }
-            Some(Some(before)) if until.is_none_or(|until| until > before) => {
-                records::execute(connection, SET_UNTIL, params![shard, bucket, key, until])?;
-            }
-            Some(_) => {}
+        let known = kept.remove(&(bucket, key.clone()));
+        let covered = known.is_some_and(|(since, before)| {
+            since <= index && before.is_none_or(|before| until.is_some_and(|until| until <= before))
+        });
+        if !covered {
+            records::execute(
+                connection,
+                PUT_LEDGER_OBJECT,
+                params![shard, bucket, key, index, until],
+            )?;
         }
     }
 
     if ahead {
-        for ((bucket, key), until) in kept {
+        for ((bucket, key), (_, until)) in kept {
             if until.is_none() {
                 records::execute(connection, SET_UNTIL, params![shard, bucket, key, index])?;
             }
         }
-
-        records::execute(connection, PUT_KEPT, params![shard, index, now])?;
     }
+
+    records::execute(connection, PUT_KEPT, params![shard, index, now])?;
     Ok(())
 }
 

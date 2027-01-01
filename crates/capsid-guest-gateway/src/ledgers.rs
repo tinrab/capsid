@@ -62,7 +62,7 @@ const MAX_CLAIM_BODY: usize = bytes_usize(4 * KIB);
 const PART_BYTES: usize = bytes_usize(SNAPSHOT_PART_BYTES);
 
 // Who an unexpected reply comes from.
-const SEQUENCER: &str = "the shard's sequencer";
+pub(crate) const SEQUENCER: &str = "the shard's sequencer";
 
 // A snapshot's body, and the bucket objects it names when its content type
 // says it is a list of them, which the caller keeps before the snapshot goes
@@ -136,7 +136,7 @@ pub struct EpochQuery {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct EndQuery {
+pub(crate) struct EndQuery {
     #[serde(default)]
     pub shard: u32,
 
@@ -145,7 +145,7 @@ pub struct EndQuery {
     pub expect_next: Option<u64>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrimQuery {
     #[serde(default)]

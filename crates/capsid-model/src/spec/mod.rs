@@ -919,15 +919,17 @@ impl InstanceSpec {
     // as this spec. What the guest's memory already holds must match: the
     // image, the command, its environment and secrets, the resources, and
     // where each volume and dataset is mounted. A fork or a seeded replica
-    // has its own name, placement, network attachment, volumes, memory reserve,
-    // checkpoint settings, and what a change can make of a spec, and its screen
-    // is an entry in the edges' table.
+    // has its own name, placement, network attachment, ledgers, volumes, memory
+    // reserve, checkpoint settings, and what a change can make of a spec, and its
+    // screen is an entry in the edges' table.
     pub fn check_restorable_as(&self, captured: &Self) -> Result<()> {
         let mut expected = captured.clone();
         expected.name.clone_from(&self.name);
         expected.placement.clone_from(&self.placement);
         expected.adopt_changes(self);
         expected.private_network.clone_from(&self.private_network);
+        expected.ledgers.clone_from(&self.ledgers);
+        expected.rebuild.clone_from(&self.rebuild);
         expected.screen = self.screen;
         expected.standby = self.standby;
         expected.standby_every_ms = self.standby_every_ms;

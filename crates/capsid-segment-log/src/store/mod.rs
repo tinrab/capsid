@@ -250,7 +250,7 @@ impl SegmentStore {
     }
 
     // The generation of the entry at `index`, when this replica can tell.
-    pub fn generation_at(&self, index: u64) -> Option<u64> {
+    pub(crate) fn generation_at(&self, index: u64) -> Option<u64> {
         if index == 0 {
             return Some(0);
         }
@@ -508,10 +508,15 @@ impl SegmentStore {
 
     // Gives up what can't be read any more, once a person accepted the loss:
     // the log goes on from its last good entry, or from its newest snapshot if
-    // that is past it.
+    // that is past it. Entries after a gap at the log's start stay only if the
+    // snapshot fills the gap.
     pub(crate) fn accept_loss(&mut self) -> Result<()> {
         self.finish_truncation()?;
-        let last = self.last_index();
+        let last = if self.start > self.first() {
+            self.first() - 1
+        } else {
+            self.last_index()
+        };
         let ahead = self
             .snapshot()
             .filter(|snapshot| snapshot.index > last)
@@ -524,9 +529,14 @@ impl SegmentStore {
             damaged: false,
             ..self.state.clone()
         };
-        if let Some(position) = ahead {
-            state.base = Some(position);
-            state.committed = position.index;
+        let from = ahead.map_or(last, |position| position.index);
+        state.base = ahead.or(state.base);
+        if (self.start - 1..=self.last_index()).contains(&from) {
+            state.committed = state
+                .committed
+                .max(ahead.map_or(0, |position| position.index));
+        } else {
+            state.committed = from;
             state.truncate_after = Some(0);
         }
 
@@ -645,7 +655,10 @@ impl SegmentStore {
         self.start = chunks.first().copied().unwrap_or_else(|| self.first());
         let mut expected = self.start;
         let mut known = self.state.committed;
-        let mut early = self.start > self.first();
+        // The accepted generation is stored before the first entry, so entries
+        // without one lost their state.
+        let mut early =
+            self.start > self.first() || (self.state.accepted == 0 && !chunks.is_empty());
         for (position, chunk) in chunks.iter().copied().enumerate() {
             let newest = position + 1 == chunks.len();
             if chunk != expected {

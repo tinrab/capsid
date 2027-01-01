@@ -15,17 +15,17 @@ use axum::{
     response::Response,
 };
 use capsid_core::{
-    encoding, len_u64,
+    encoding, len_u64, range,
     units::{KIB, MIB, bytes_usize},
 };
 use capsid_error::{Error, Result};
 use capsid_host::net::read_body;
 use capsid_ledger_storage::write_failure;
 use capsid_model::{
-    RequestId,
+    RequestId, Valid,
     ledger::{
-        Access, Answer, Append, AppendOutcome, AppendTo, Call, MAX_PAGE_BYTES, ReadOutcome,
-        ReadRequest, ShardAppend, ShardRead, ShardTail, TailRequest, check_appends,
+        Access, Answer, Append, AppendOutcome, AppendTo, Call, MAX_PAGE_BYTES, MAX_PAGE_ENTRIES,
+        ReadOutcome, ReadRequest, ShardAppend, ShardRead, ShardTail, TailRequest,
     },
 };
 use capsid_protocol::entries;
@@ -34,7 +34,7 @@ use serde_json::Value;
 
 use crate::{
     gateway::{Context, ledgers::ledger, request::json_body},
-    ledgers::{Ledger, Unwritten},
+    ledgers::{Ledger, SEQUENCER, Unwritten},
 };
 
 const LINES: &str = "application/x-ndjson";
@@ -76,6 +76,7 @@ pub(crate) async fn read(
 ) -> Result<Response> {
     let ledger = ledger(&context, &name, Access::Read).await?.ledger;
     let request: ReadRequest = json_body(body, MAX_SHARDS_BODY, "invalid read of shards").await?;
+    let request = Valid::create(request)?;
     let (shards, bodies) = context.gateway.ledgers.read(ledger, &request).await?;
     if is_lines(headers.get(ACCEPT)) {
         return Ok(respond(LINES, Body::from(read_lines(shards, bodies)?)));
@@ -117,7 +118,7 @@ pub(crate) async fn tail(
 ) -> Result<Json<Vec<ShardTail>>> {
     let ledger = ledger(&context, &name, Access::Read).await?.ledger;
     let request: TailRequest = json_body(body, MAX_SHARDS_BODY, "invalid tail of shards").await?;
-    request.check()?;
+    let request = Valid::create(request)?;
     Ok(Json(
         context
             .gateway
@@ -145,7 +146,7 @@ pub(crate) async fn append(
     } else {
         appends_of_message(&body)?
     };
-    check_appends(appends.len()).map_err(Error::from)?;
+    range::check("appends", appends.len(), 1..=MAX_PAGE_ENTRIES).map_err(Error::from)?;
     let bytes: u64 = appends.iter().map(|(_, data)| len_u64(data.len())).sum();
     if bytes > MAX_PAGE_BYTES {
         return Err(Error::invalid(format!(
@@ -231,8 +232,8 @@ impl ToShard {
         self.bodies.push(data);
     }
 
-    // The lines of the answer. If the call failed as a whole, the first entry has
-    // the reason, and nobody knows of the others either.
+    // The lines of the answer. If the call failed as a whole, every entry has its
+    // failure, since any of them may have been written.
     async fn append(self, ledger: &Ledger, shard: u32) -> Result<Bytes> {
         let Self {
             positions,
@@ -249,7 +250,7 @@ impl ToShard {
             .await
             .and_then(|(answer, _)| match answer {
                 Answer::Appended { outcomes } if outcomes.len() == positions.len() => Ok(outcomes),
-                _ => Err(Error::unexpected_reply("the shard's sequencer")),
+                _ => Err(Error::unexpected_reply(SEQUENCER)),
             });
         let outcomes = told.unwrap_or_else(|error| {
             let failed = AppendOutcome::Failed(write_failure(&error));

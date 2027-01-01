@@ -5,16 +5,18 @@
 // delays every message and loses some, and the clock is paused, so a seed always
 // plays the same schedule.
 //
-// It checks what a shard promises a writer: that an acknowledged entry stays at
-// its index, that no write lands twice however often it is retried, that no
-// write goes in under an epoch that isn't the shard's, that one which was said
-// not to be done never turns up, and that `tail` covers everything that was
-// acknowledged before. And what a split promises: that nothing comes after an
-// end, that a shard takes entries only once its parent ended and named it, that an
-// end names only shards that were made for it, and that one which followed another
-// ends only once it no longer needs it. And that a named reader finds every entry
-// that it hasn't read. Each rule that `crate::mutation` weakens
-// must make it fail.
+// It checks what a shard promises:
+//
+// - To a writer. An acknowledged entry stays at its index, no write lands twice
+//   however often it is retried, none goes in under an epoch that isn't the
+//   shard's, one that was said not to be done never turns up, and `tail` covers
+//   everything that was acknowledged before.
+// - In a split. Nothing comes after an end, a shard takes entries only once its
+//   parent ended and named it, an end names only shards that were made for it, and
+//   a shard that followed another one ends only once it no longer needs it.
+// - To a named reader. It finds every entry that it hasn't read.
+//
+// Each rule that `crate::mutation` weakens must make it fail.
 
 use std::{mem, path::Path};
 

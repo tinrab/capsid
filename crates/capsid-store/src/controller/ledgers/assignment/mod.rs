@@ -75,13 +75,14 @@ const LIST_ASSIGNMENTS_OF_LEDGER: &str = "
 const COUNT_HELD: &str = "
     SELECT COUNT(*) FROM shard_assignments WHERE json_extract(record, '$.holder') = ?1";
 
-// Whether an instance has a part in a shard, by the list or by its claim.
+// Whether an instance has a part in a shard, by the list or, where the writer's
+// shards are divided, by its claim.
 const HAS_SHARD: &str = "
     SELECT EXISTS(
         SELECT 1 FROM shard_assignments a
         JOIN ledger_shards s ON s.id = a.shard
         WHERE json_extract(a.record, '$.holder') = ?1
-            OR json_extract(s.record, '$.holder.writer.instance') = ?1
+            OR a.reader = '' AND json_extract(s.record, '$.holder.writer.instance') = ?1
             OR EXISTS(SELECT 1 FROM json_each(a.record, '$.followers') f WHERE f.value = ?1)
     )";
 
@@ -95,6 +96,8 @@ const DELETE_ASSIGNMENT: &str =
 
 const DELETE_ASSIGNMENTS: &str = "DELETE FROM shard_assignments WHERE shard = ?1";
 
+const DELETE_ASSIGNMENTS_OF_LEDGER: &str = "DELETE FROM shard_assignments WHERE ledger = ?1";
+
 // Whose assignments: those of the ledger's writer, or those of a reader.
 type Division = (ShardId, Option<Name>);
 
@@ -106,8 +109,13 @@ pub(crate) fn get(
     records::get(connection, ASSIGNMENT, params![shard, reader])
 }
 
-pub(crate) fn delete(connection: &Connection, shard: ShardId) -> Result<()> {
+pub(crate) fn forget_shard(connection: &Connection, shard: ShardId) -> Result<()> {
     records::execute(connection, DELETE_ASSIGNMENTS, [shard])?;
+    Ok(())
+}
+
+pub(crate) fn forget_ledger(connection: &Connection, ledger: LedgerId) -> Result<()> {
+    records::execute(connection, DELETE_ASSIGNMENTS_OF_LEDGER, [ledger])?;
     Ok(())
 }
 

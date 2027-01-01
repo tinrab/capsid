@@ -26,10 +26,9 @@
 //   majority. It adopts the log with the greatest (log generation, last
 //   index), copies what it lacks of it, and aligns a majority of the new
 //   replicas to it, from each one's commit index, with the newest snapshot
-//   that any of them holds. The whole adopted log is
-//   then committed; nothing is before that, since a replica that holds only
-//   part of it keeps its old log generation, which a later claim may pass
-//   over.
+//   that any of them holds. The whole adopted log is then committed; nothing
+//   is before that, since a replica that holds only part of it keeps its old
+//   log generation, which a later claim may pass over.
 // - Settling. The controller drops `previous` once the new sequencer has
 //   aligned a majority, and only then does it take calls. Until then a later
 //   claim reaches the replicas before the change and not these, so what is
@@ -275,7 +274,7 @@ impl Drop for Inner {
 pub enum Started {
     Serving(Sequencer),
 
-    // Entries are missing, or may be, and why. No replica was changed.
+    // Entries or snapshots are missing, or may be, and why.
     Damaged(String),
 }
 
@@ -354,8 +353,13 @@ impl Sequencer {
             .get(&local)
             .cloned()
             .ok_or_else(|| Error::internal("a sequencer's own replica didn't answer"))?;
-        if local_claim.damaged || adopted.log.rank() != local_claim.rank() {
-            sequencer.copy_log(&adopted, &local_claim).await?;
+        if (local_claim.damaged || adopted.log.rank() != local_claim.rank())
+            && let Some(error) = sequencer.copy_log(&claim, &adopted, &local_claim).await?
+        {
+            return Ok(Started::Damaged(format!(
+                "no replica has a whole snapshot of what was trimmed: {}",
+                error.report()
+            )));
         }
 
         if let Some(error) = sequencer.copy_snapshot(&claim, &adopted).await? {
@@ -708,10 +712,7 @@ impl Sequencer {
                 // A retry may have seeded the log meanwhile, and appends may
                 // already follow its snapshot.
                 if progress.last.is_none() {
-                    progress.last = Some(Position {
-                        index: snapshot.index,
-                        generation: snapshot.generation,
-                    });
+                    progress.last = Some(snapshot.position());
                     progress.replicas.entry(inner.local).or_default().last = snapshot.index;
                 }
             }
@@ -905,8 +906,14 @@ impl Sequencer {
 
     // Copies the adopted log to this worker's replica: the entries after its
     // commit index, or if it lacks the entry before the log's first or is
-    // damaged, the oldest snapshot and everything after the trim point.
-    async fn copy_log(&self, adopted: &Adopted, local: &Claimed) -> Result<()> {
+    // damaged, the oldest whole snapshot and everything after the trim point.
+    // Answers what is wrong with the snapshots, if none is whole.
+    async fn copy_log(
+        &self,
+        claim: &ClaimAnswers<Claimed>,
+        adopted: &Adopted,
+        local: &Claimed,
+    ) -> Result<Option<Error>> {
         let route = &self.inner.route;
         let Adopted { source, log, .. } = adopted;
         let source = *source;
@@ -919,13 +926,20 @@ impl Sequencer {
             log.first().max(local.committed + 1)
         };
         if lacked.is_some() {
-            let snapshot = log.snapshots.first().ok_or_else(|| {
-                Error::corrupt(format!(
-                    "worker {source} trimmed log {} without a snapshot",
-                    route.log
-                ))
-            })?;
-            self.fetch_snapshot(source, snapshot, lacked).await?;
+            let mut damaged = Some(Error::corrupt(format!(
+                "worker {source} trimmed log {} without a snapshot",
+                route.log
+            )));
+            for snapshot in &log.snapshots {
+                damaged = self.fetch_whole(claim, snapshot, lacked).await?;
+                if damaged.is_none() {
+                    break;
+                }
+            }
+
+            if damaged.is_some() {
+                return Ok(damaged);
+            }
         }
 
         // An earlier copy may have started this replica over after a newer trim
@@ -955,7 +969,7 @@ impl Sequencer {
             self.append_adopted(prev, entries, adopted).await?;
             from = last + 1;
         }
-        Ok(())
+        Ok(None)
     }
 
     // Appends entries of the log this generation adopts to this worker's
@@ -994,17 +1008,30 @@ impl Sequencer {
             return Ok(None);
         }
 
+        let newest = claim
+            .whole()
+            .filter_map(|(_, claimed)| claimed.snapshots.last())
+            .find(|snapshot| snapshot.index == adopted.snapshot)
+            .ok_or_else(|| Error::internal("no replica has the snapshot that a claim adopted"))?;
+        self.fetch_whole(claim, newest, None).await
+    }
+
+    // Copies a snapshot from the first replica whose copy is whole. Answers what
+    // is wrong with the copies that there are, if none is.
+    async fn fetch_whole(
+        &self,
+        claim: &ClaimAnswers<Claimed>,
+        snapshot: &SnapshotMeta,
+        base: Option<Position>,
+    ) -> Result<Option<Error>> {
         let mut damaged = None;
         let mut unanswered = None;
         for (source, claimed) in claim.whole() {
-            let Some(snapshot) = claimed
-                .snapshots
-                .last()
-                .filter(|snapshot| snapshot.index == adopted.snapshot)
-            else {
+            if !claimed.snapshots.contains(snapshot) {
                 continue;
-            };
-            match self.fetch_snapshot(source, snapshot, None).await {
+            }
+
+            match self.fetch_snapshot(source, snapshot, base).await {
                 Ok(()) => return Ok(None),
                 Err(error)
                     if matches!(

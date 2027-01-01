@@ -4,6 +4,7 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
+use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
     LedgerId, NodeId, ShardId,
@@ -167,7 +168,7 @@ impl Ledgers {
         let ask = Ask::Read {
             shards,
             limit,
-            wait_ms: u64::try_from(wait.as_millis())?,
+            wait_ms: millis(wait),
         };
         match self.ask(node, ask, Vec::new()).await? {
             (Told::Read { shards }, bodies) => Ok((shards, bodies)),
@@ -188,7 +189,6 @@ impl Ledgers {
         ledger: LedgerId,
         request: &ReadRequest,
     ) -> Result<(Vec<ShardRead>, Bodies)> {
-        request.check()?;
         let started = Instant::now();
         let limit = request
             .limit
@@ -259,7 +259,8 @@ impl Ledgers {
             let next = async {
                 match waits.next().await {
                     Some(told) => told,
-                    // Nothing can come but the caller should ask later.
+                    // No worker is left to ask, and the caller shouldn't ask again
+                    // at once.
                     None => future::pending().await,
                 }
             };

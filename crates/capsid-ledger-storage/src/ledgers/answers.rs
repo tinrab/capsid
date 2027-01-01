@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{Category, ErrorReport as _, sync::lock};
+use capsid_core::{Category, ErrorReport as _, len_u64, sync::lock};
 use capsid_error::{Error, Result};
 use capsid_model::{
     NodeId, ShardId,
@@ -357,7 +357,7 @@ fn pages(
         .count()
         .max(1);
     let entries = (limit / ready).max(1);
-    let share = MAX_PAGE_BYTES / u64::try_from(ready).unwrap_or(1);
+    let share = MAX_PAGE_BYTES / len_u64(ready);
     let mut left = MAX_PAGE_BYTES;
     let mut outcomes = Vec::new();
     let mut bodies = Vec::new();

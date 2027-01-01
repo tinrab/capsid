@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, atomic::Ordering};
 
-use capsid_core::{Category, len_u64, sync::lock};
+use capsid_core::{Category, len_u64, millis, sync::lock};
 use capsid_error::{Error, Result};
 use capsid_model::{
     RequestId,
@@ -404,7 +404,7 @@ impl Sequencing {
             );
             let wait = RATE_INTERVAL.saturating_sub(passed);
             return Err(Failure::Refused(Box::new(WriteFailure {
-                retry_after_ms: Some(u64::try_from(wait.as_millis()).map_err(Error::from)? + 1),
+                retry_after_ms: Some(millis(wait) + 1),
                 ..WriteFailure::new(Category::QuotaExceeded, reason)
             })));
         }

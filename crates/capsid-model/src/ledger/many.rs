@@ -6,13 +6,13 @@ use capsid_core::{Category, is_default, range};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    RequestId,
+    RequestId, Validate,
     error::{Error, Result},
-    ledger::{Appended, MAX_PAGE_ENTRIES, PageHeader, Tail, WriteFailure},
+    ledger::{Appended, PageHeader, Tail, WriteFailure},
 };
 
 // The most shards that one request reads or confirms.
-pub const MAX_REQUEST_SHARDS: usize = 1000;
+pub(crate) const MAX_REQUEST_SHARDS: usize = 1000;
 
 fn check_shards(shards: impl ExactSizeIterator<Item = u32>) -> Result<()> {
     range::check("shards", shards.len(), 1..=MAX_REQUEST_SHARDS)?;
@@ -52,8 +52,8 @@ pub struct ReadRequest {
     pub limit: Option<usize>,
 }
 
-impl ReadRequest {
-    pub fn check(&self) -> Result<()> {
+impl Validate for ReadRequest {
+    fn validate(&self) -> Result<()> {
         check_shards(self.shards.iter().map(|wanted| wanted.shard))
     }
 }
@@ -66,8 +66,8 @@ pub struct TailRequest {
     pub shards: Vec<u32>,
 }
 
-impl TailRequest {
-    pub fn check(&self) -> Result<()> {
+impl Validate for TailRequest {
+    fn validate(&self) -> Result<()> {
         check_shards(self.shards.iter().copied())
     }
 }
@@ -148,10 +148,6 @@ pub struct AppendTo {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_base64: Option<String>,
-}
-
-pub fn check_appends(count: usize) -> Result<()> {
-    Ok(range::check("appends", count, 1..=MAX_PAGE_ENTRIES)?)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

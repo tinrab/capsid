@@ -944,8 +944,8 @@ CREATE TABLE IF NOT EXISTS ledger_shards (
 CREATE INDEX IF NOT EXISTS ledger_shards_version ON ledger_shards(ledger, version);
 CREATE INDEX IF NOT EXISTS ledger_shards_removed ON ledger_shards(removed_at)
     WHERE removed_at IS NOT NULL;
--- How far the log of each shard goes. It changes with every append, and no
--- worker's routes come from it.
+-- How far the log of each shard goes. It changes with every append, so a change
+-- of it alone sends no worker its routes again.
 CREATE TABLE IF NOT EXISTS ledger_positions (
     shard TEXT PRIMARY KEY REFERENCES ledger_shards(id),
     record TEXT NOT NULL

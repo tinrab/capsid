@@ -73,8 +73,7 @@ impl ControllerStore {
 
     // A new ledger named `name` with the limits of `source` and its shards that take
     // entries, which the API fills with what each held through its index in
-    // `through`. It
-    // refuses every call but the copy's until `finish_fork`.
+    // `through`. It refuses every call but the copy's until `finish_fork`.
     pub fn fork_ledger(
         &mut self,
         request: RequestId,
