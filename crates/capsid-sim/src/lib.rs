@@ -29,7 +29,7 @@ use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot, secret::SealingKey};
 use capsid_model::{AttemptId, Name, private_network::ServicePort};
 use tokio::{net::TcpListener, sync::oneshot, task::JoinSet, time};
-use tokio_util::sync::CancellationToken;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 pub use crate::program::{COMMAND, Stage, run};
 use crate::{links::Links, network::Ports, process::Shared, worker::Worker};
@@ -146,7 +146,8 @@ impl Options {
     }
 }
 
-// Runs the cluster until a signal or `stop` ends it.
+// Runs the cluster until a signal or `stop` ends it, and returns once no program
+// runs any more.
 pub async fn serve(
     options: Options,
     mcp: Arc<dyn Mcp>,
@@ -166,6 +167,8 @@ pub async fn serve(
 
     let seal = directory.join("seal");
     SealingKey::generate(&seal)?;
+    let tasks = TaskTracker::new();
+    let workers = tasks.clone();
     let config = Config {
         state_dir: options.controller(),
         runtime: RuntimeOptions::none(),
@@ -180,13 +183,17 @@ pub async fn serve(
                 tokio::select! {
                     () = ending.cancelled() => Ok(()),
                     () = stop.cancelled() => Ok(()),
-                    ended = simulate(&options, &cluster, &authority, ready) => ended,
+                    ended = simulate(&options, &cluster, &authority, ready, &workers) => ended,
                 }
             })
         })),
         mcp,
     };
-    daemon::serve(config).await?;
+    let served = daemon::serve(config).await;
+    // The caller may remove the directory, in which the programs write.
+    tasks.close();
+    tasks.wait().await;
+    served?;
     Ok(())
 }
 
@@ -195,6 +202,7 @@ async fn simulate(
     cluster: &Service,
     authority: &Authority,
     ready: Ready,
+    tasks: &TaskTracker,
 ) -> Result<()> {
     let links = Links::default();
     let ports = Ports::default();
@@ -204,10 +212,11 @@ async fn simulate(
         let programs = options.program.as_ref().map(|program| Shared {
             ports: ports.clone(),
             logs: program.logs.clone(),
+            tasks: tasks.clone(),
         });
         let worker = join(cluster, &root, &links, programs).await?;
         let directory = options.directory.clone();
-        running.spawn(async move { worker.run(&directory).await });
+        running.spawn(tasks.track_future(async move { worker.run(&directory).await }));
     }
 
     setup::add_image(authority, options)?;

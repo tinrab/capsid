@@ -56,7 +56,7 @@ pub(crate) struct SimArgs {
     #[arg(
         long,
         value_name = "PATH",
-        help = "A directory of this machine in whose place each replica finds a volume of its own, which `capsid fault lose-volumes` empties"
+        help = "The absolute path of a directory of this machine, in whose place each replica finds a volume of its own, which `capsid fault lose-volumes` empties"
     )]
     volume: Option<PathBuf>,
 

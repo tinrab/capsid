@@ -83,7 +83,7 @@ pub(crate) struct SimArgs {
         long,
         value_name = "PATH",
         requires = "program",
-        help = "A directory of this machine in whose place each replica finds a volume of its own, which `capsid fault lose-volumes` empties"
+        help = "The absolute path of a directory of this machine, in whose place each replica finds a volume of its own, which `capsid fault lose-volumes` empties"
     )]
     volume: Option<PathBuf>,
 
@@ -170,14 +170,17 @@ pub(crate) async fn run(args: SimArgs, output: Output) -> Result<ExitCode> {
 
     let (ready, hears) = oneshot::channel();
     let announced = async {
-        if let Ok(ports) = hears.await {
-            answers.ports = ports;
-            announce(&answers, output)?;
-        }
-        Ok(())
+        let Ok(ports) = hears.await else {
+            return Ok(());
+        };
+        answers.ports = ports;
+        // Whoever can't hear of the cluster doesn't end it either.
+        announce(&answers, output).inspect_err(|_| stop.cancel())
     };
-    let served = capsid_sim::serve(options, remote::tools(), ready, stop);
-    tokio::try_join!(served, announced)?;
+    let served = capsid_sim::serve(options, remote::tools(), ready, stop.clone());
+    let (served, announced) = tokio::join!(served, announced);
+    served?;
+    announced?;
     Ok(ExitCode::SUCCESS)
 }
 

@@ -633,7 +633,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         else {
             return Ok(ControlFlow::Continue(()));
         };
-        let told = match wanted.action {
+        let applied = match wanted.action {
             InstanceAction::Pause => {
                 self.gate.fault()?;
                 true
@@ -656,7 +656,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             }
             InstanceAction::LoseWrites { .. } => self.fault_disk(DiskFault::HoldWrites),
         };
-        if !told {
+        if !applied {
             return Ok(ControlFlow::Continue(()));
         }
 
@@ -695,7 +695,11 @@ impl<'a, 'b> Monitor<'a, 'b> {
         match action {
             InstanceAction::Pause => self.gate.unfault()?,
             InstanceAction::Kill { .. } | InstanceAction::LoseVolumes { .. } => {}
-            InstanceAction::DiskSlow { volume, .. } => self.limit_volume(volume, None)?,
+            InstanceAction::DiskSlow { volume, .. } => {
+                if let Err(error) = self.limit_volume(volume, None) {
+                    diagnostic::warning!("a volume stays slow after a fault: {}", error.report());
+                }
+            }
             InstanceAction::DiskFull { volume } => {
                 if !self.fault_disk(DiskFault::Free { device: volume }) {
                     diagnostic::warning!("a volume stays full after a fault");

@@ -47,11 +47,16 @@ impl Files {
         })
     }
 
-    // Shows the first run that isn't a pass, or else the last one.
+    // Shows the run that found something, or else the first that isn't a pass.
     pub(crate) fn show(self, reports: &[Report], output: Output) -> Result<ExitCode> {
         let shown = reports
             .iter()
-            .find(|report| report.verdict != Verdict::Pass)
+            .find(|report| matches!(report.verdict, Verdict::Violation | Verdict::Stuck))
+            .or_else(|| {
+                reports
+                    .iter()
+                    .find(|report| report.verdict != Verdict::Pass)
+            })
             .or_else(|| reports.last());
         let verdict = shown.map_or(Verdict::Pass, |report| report.verdict);
         let kept = match self.temporary {

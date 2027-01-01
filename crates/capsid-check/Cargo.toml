@@ -5,6 +5,7 @@ version = "0.1.0-alpha.6"
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
+documentation = "https://docs.rs/capsid-check"
 license.workspace = true
 readme = "README.md"
 keywords = ["capsid", "linearizability", "jepsen", "database", "testing"]

@@ -26,6 +26,8 @@ pub(crate) fn check<'h>(
                 adds.insert(element, event);
             }
             Action::ReadAll(elements) => reads.push((event, elements)),
+            // A key that is absent has no elements.
+            Action::Read(None) => reads.push((event, &[])),
             _ => {}
         }
     }
@@ -87,8 +89,8 @@ pub(crate) fn check<'h>(
         return Ok(());
     };
     let kind = match (before.action, after.action) {
-        (Action::ReadAll(_), Action::Add(_)) => Kind::LostWrite,
-        (Action::ReadAll(_), _) => Kind::StaleRead,
+        (Action::ReadAll(_) | Action::Read(_), Action::Add(_)) => Kind::LostWrite,
+        (Action::ReadAll(_) | Action::Read(_), _) => Kind::StaleRead,
         (_, Action::Add(_)) => Kind::Disagreement,
         _ => Kind::EarlyRead,
     };

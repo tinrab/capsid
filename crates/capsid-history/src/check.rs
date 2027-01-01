@@ -147,7 +147,7 @@ impl<'h> Key<'h> {
     }
 
     fn check(&self, model: Model) -> Searched {
-        if self.grows || model == Model::Set {
+        if self.grows {
             return decided(growth::check(
                 &self.events,
                 &self.refused,

@@ -1,7 +1,4 @@
-use std::{
-    collections::HashMap,
-    fmt::{self, Display, Formatter},
-};
+use std::{collections::HashMap, fmt};
 
 use capsid_core::{is_default, named_enum, units::SECOND_MS};
 use capsid_history::{self as history, Answer, Call, History, Outcome};
@@ -361,15 +358,15 @@ fn seconds(ms: u64) -> String {
     format!("{}.{}", ms / SECOND_MS, ms % SECOND_MS / 100)
 }
 
-impl Display for Hit {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+impl fmt::Display for Hit {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "replica {}", self.replica)
     }
 }
 
 // Never says that a database is correct, only what was tried.
-impl Display for Report {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+impl fmt::Display for Report {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let history::Counts {
             ok,
             refused,
@@ -437,8 +434,8 @@ impl Display for Report {
     }
 }
 
-impl Display for Taken {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+impl fmt::Display for Taken {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
             "step {} at {} s: {}",

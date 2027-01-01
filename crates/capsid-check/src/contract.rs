@@ -21,7 +21,7 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 // A split can wait for shards that were just made.
 const SPLIT_TIMEOUT: Duration = Duration::from_secs(5);
 
-const MAX_REASON_BYTES: usize = 200;
+const MAX_REASON_CHARS: usize = 200;
 
 named_enum! {
     // What a database may leave out; it always answers gets and puts.
@@ -135,7 +135,7 @@ impl Answered {
         format!(
             "HTTP {}: {}",
             self.status.as_u16(),
-            truncate(text.trim(), MAX_REASON_BYTES)
+            truncate(text.trim(), MAX_REASON_CHARS)
         )
     }
 }

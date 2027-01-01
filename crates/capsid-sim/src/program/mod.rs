@@ -44,8 +44,8 @@ const GUEST_SOCKET: &str = "CAPSID_SOCKET";
 
 const NAME_SERVICES: &str = "/etc/nsswitch.conf";
 
-// The C library asks these before the sandbox's own server.
-const NAME_CACHES: [&str; 2] = ["/run/nscd", "/run/systemd/resolve"];
+// The C library asks this before the sandbox's own server.
+const NAME_CACHE: &str = "/run/nscd";
 
 // What a shell answers for a program that a signal ended.
 pub(crate) const SIGNAL_CODE: i32 = 128;
@@ -181,10 +181,8 @@ fn resolve_names(file: &Path) -> Result<()> {
         }
     }
 
-    for cache in NAME_CACHES {
-        if Path::new(cache).try_exists()? {
-            mount("tmpfs", cache, "tmpfs", MountFlags::empty(), None)?;
-        }
+    if Path::new(NAME_CACHE).try_exists()? {
+        mount("tmpfs", NAME_CACHE, "tmpfs", MountFlags::empty(), None)?;
     }
     Ok(())
 }

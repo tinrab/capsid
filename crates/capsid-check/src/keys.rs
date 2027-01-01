@@ -15,7 +15,7 @@ const HOT_KEYS: usize = 4;
 // The keys of a range, about.
 const RANGE_KEYS: usize = 8;
 
-const MAX_LIMIT: u64 = 10;
+const MAX_LIMIT: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shape {
@@ -202,7 +202,7 @@ impl Keys {
             to: names
                 .get(end)
                 .map_or_else(|| format!("{}-z", self.prefix), |name| (*name).clone()),
-            limit: 1 + random.index(usize::try_from(MAX_LIMIT).unwrap_or(1)),
+            limit: 1 + random.index(MAX_LIMIT),
         })
     }
 

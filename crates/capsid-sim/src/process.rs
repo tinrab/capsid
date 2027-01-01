@@ -23,6 +23,7 @@ use tokio::{
     sync::{Notify, mpsc, watch},
     time::{self, Instant},
 };
+use tokio_util::task::TaskTracker;
 
 use crate::{
     network::Ports,
@@ -59,6 +60,9 @@ pub(crate) struct Shared {
 
     // The directory of what they print, which is shown without one.
     pub(crate) logs: Option<PathBuf>,
+
+    // Runs until every program has ended and said its last line.
+    pub(crate) tasks: TaskTracker,
 }
 
 // A program that runs, and is killed with this value.
@@ -97,11 +101,11 @@ impl Process {
             .take()
             .ok_or_else(|| Error::internal("a simulated sandbox has no input"))?;
         if let Some(output) = child.stdout.take() {
-            tokio::spawn(show(printed()?, output));
+            shared.tasks.spawn(show(printed()?, output));
         }
 
         if let Some(errors) = child.stderr.take() {
-            tokio::spawn(show(printed()?, errors));
+            shared.tasks.spawn(show(printed()?, errors));
         }
 
         let starting = if port.is_some() {
@@ -121,7 +125,7 @@ impl Process {
             state,
             changed,
         };
-        tokio::spawn(watched.run());
+        shared.tasks.spawn(watched.run());
         Ok(Self {
             told,
             state: states,
@@ -245,9 +249,9 @@ impl Printed {
 }
 
 async fn show(mut printed: Printed, output: impl AsyncRead + Unpin) {
-    let mut lines = BufReader::new(output).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
+    let mut lines = BufReader::new(output).split(b'\n');
+    while let Ok(Some(line)) = lines.next_segment().await {
         // Nobody may be left to read it.
-        let _ = printed.line(&line);
+        let _ = printed.line(&String::from_utf8_lossy(&line));
     }
 }

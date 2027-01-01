@@ -9,7 +9,7 @@ use rustix::{
     mount::{MountFlags, mount_remount},
 };
 
-use super::{MOUNT_FLAGS, Mounted, visible};
+use super::{MOUNT_FLAGS, Mounted, mapping_name, visible};
 use crate::{crypt, platform};
 
 // The kernel writes nothing back after a while, and only once hardly any memory
@@ -70,7 +70,7 @@ fn hold_commits(mounted: &Path, flags: MountFlags) -> Result<()> {
 impl Mounted {
     fn fail(&self, device: u8) -> Result<()> {
         self.writable_root(device)?;
-        crypt::fail(&super::mapping_name(device))
+        crypt::fail(&mapping_name(device))
     }
 
     // Takes the free space with a file that has no name, so that no program sees

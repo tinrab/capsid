@@ -13,7 +13,7 @@ use crate::{
 };
 
 // How much of a value an error shows.
-const MAX_VALUE_BYTES: usize = 100;
+const MAX_VALUE_CHARS: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "f", rename_all = "snake_case", deny_unknown_fields)]
@@ -168,6 +168,16 @@ impl Call {
         }
     }
 
+    // Whether its key holds what is added to it instead of one value, if the
+    // call says so.
+    fn grows(&self) -> Option<bool> {
+        match self {
+            Self::Add { .. } => Some(true),
+            Self::Write { .. } | Self::Swap { .. } | Self::Delete { .. } => Some(false),
+            Self::Read { .. } | Self::Range { .. } => None,
+        }
+    }
+
     // The `value` of its first line.
     pub fn argument(&self) -> Value {
         match self {
@@ -228,12 +238,45 @@ impl Call {
     }
 }
 
+impl Answer {
+    // The same of the key that was read. An absent one can be either.
+    fn grows(&self) -> Option<bool> {
+        match self {
+            Self::Elements(_) => Some(true),
+            Self::Value(Some(_)) => Some(false),
+            Self::Value(None) | Self::Page(_) => None,
+        }
+    }
+}
+
+// The keys of a history, with whether each holds what is added to it.
+#[derive(Default)]
+struct Shapes(HashMap<String, bool>);
+
+impl Shapes {
+    // The check knows one kind of operations for each key, and would pass over
+    // the others.
+    fn keep(&mut self, line: usize, key: Option<&str>, grows: Option<bool>) -> Result<()> {
+        let (Some(key), Some(grows)) = (key, grows) else {
+            return Ok(());
+        };
+        if *self.0.entry(key.to_owned()).or_insert(grows) != grows {
+            return Err(Error::line(
+                line,
+                format!("{key:?} holds either one value or what is added to it, and not both"),
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl History {
     pub fn read(lines: impl BufRead) -> Result<Self> {
         let mut history = Self::default();
         let mut open: HashMap<u64, usize> = HashMap::new();
         let mut retired = HashSet::new();
         let mut written: HashSet<(String, String)> = HashSet::new();
+        let mut shapes = Shapes::default();
         let mut now = 0;
         for (index, line) in lines.lines().enumerate() {
             let line = line?;
@@ -267,6 +310,7 @@ impl History {
                 let call = Call::from_line(&line).map_err(|error| {
                     Error::line(number, "it doesn't say what the operation is").with_source(error)
                 })?;
+                shapes.keep(number, call.key(), call.grows())?;
                 if let (Some(key), Some(value)) = (call.key(), call.written())
                     && !written.insert((key.to_owned(), value.to_owned()))
                 {
@@ -310,6 +354,13 @@ impl History {
             let outcome = operation.finish(&line).map_err(|error| {
                 Error::line(number, "it doesn't say how the operation ended").with_source(error)
             })?;
+            if let Outcome::Ok {
+                answer: Some(answer),
+            } = &outcome
+            {
+                shapes.keep(number, operation.call.key(), answer.grows())?;
+            }
+
             match outcome {
                 Outcome::Unknown => {
                     retired.insert(process);
@@ -379,7 +430,7 @@ fn parse<T: DeserializeOwned>(value: &Value) -> Result<T> {
         let value = value.to_string();
         Error::invalid(format!(
             "its value {} has another form",
-            truncate(&value, MAX_VALUE_BYTES)
+            truncate(&value, MAX_VALUE_CHARS)
         ))
         .with_source(error)
     })

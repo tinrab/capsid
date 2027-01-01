@@ -19,6 +19,16 @@ const TRIES: u32 = 5;
 
 const RETRY_DELAY: Duration = Duration::from_secs(1);
 
+// The replicas that have a sandbox, by their numbers.
+pub(crate) fn running(inspection: Inspection) -> Vec<(u16, Instance)> {
+    inspection
+        .replicas
+        .into_iter()
+        .filter(|entry| matches!(entry.replica.state, State::Bound { .. }))
+        .filter_map(|entry| Some((entry.replica.ordinal, entry.instance?)))
+        .collect()
+}
+
 // What a check asks of Capsid.
 pub(crate) struct Api<'c>(pub(crate) &'c Client);
 
@@ -48,17 +58,13 @@ impl Api<'_> {
     }
 
     // The instances of the workload's replicas that serve, by their numbers.
-    pub(crate) async fn replicas(&self, workload: &Name) -> Result<Vec<(u16, Instance)>> {
+    pub(crate) async fn workload(&self, workload: &Name) -> Result<Inspection> {
         let path = route::workload(workload);
-        let inspection: Inspection = self
-            .patiently(async |client| client.get(&path).await)
-            .await?;
-        Ok(inspection
-            .replicas
-            .into_iter()
-            .filter(|entry| matches!(entry.replica.state, State::Bound { .. }))
-            .filter_map(|entry| Some((entry.replica.ordinal, entry.instance?)))
-            .collect())
+        self.patiently(async |client| client.get(&path).await).await
+    }
+
+    pub(crate) async fn replicas(&self, workload: &Name) -> Result<Vec<(u16, Instance)>> {
+        Ok(running(self.workload(workload).await?))
     }
 
     // The first page of the ledger's shards.

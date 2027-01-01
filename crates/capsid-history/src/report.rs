@@ -1,7 +1,4 @@
-use std::{
-    array,
-    fmt::{Display, Formatter, Result},
-};
+use std::{array, fmt, time::Duration};
 
 use capsid_core::named_enum;
 use serde::{Deserialize, Serialize};
@@ -10,10 +7,6 @@ use crate::{
     history::{Answer, Call, Disturbance, Operation, Outcome},
     line::Step,
 };
-
-const SECOND_NS: u64 = 1_000_000_000;
-
-const MILLISECOND_NS: u64 = 1_000_000;
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,7 +133,9 @@ impl Kind {
                 "The keys of a page are in order, inside the bounds, and no more than the limit, and `next` comes after them."
             }
             Self::RepeatedElement => "The element was added once and is there twice.",
-            Self::Disagreement => "What one read returned isn't the beginning of the other.",
+            Self::Disagreement => {
+                "What the shorter read returned isn't in the longer one, or not in the same order."
+            }
             Self::NoOrder => {
                 "Some order of these operations should lead to every one of these answers, and none does."
             }
@@ -149,7 +144,7 @@ impl Kind {
 }
 
 impl Report {
-    fn undecided(&self, formatter: &mut Formatter<'_>) -> Result {
+    fn undecided(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.undecided.is_empty() {
             return Ok(());
         }
@@ -163,8 +158,8 @@ impl Report {
     }
 }
 
-impl Display for Report {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> Result {
+impl fmt::Display for Report {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Counts {
             ok,
             refused,
@@ -189,8 +184,8 @@ impl Display for Report {
     }
 }
 
-impl Display for Violation {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> Result {
+impl fmt::Display for Violation {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}", self.kind.title())?;
         if let Some(key) = &self.key {
             write!(formatter, ": {key}")?;
@@ -225,8 +220,8 @@ impl Display for Violation {
     }
 }
 
-impl Display for Disturbance {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> Result {
+impl fmt::Display for Disturbance {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Step {
             step,
             kind,
@@ -327,9 +322,6 @@ fn value(value: Option<&str>) -> &str {
 }
 
 fn seconds(time: u64) -> String {
-    format!(
-        "{}.{:03}",
-        time / SECOND_NS,
-        time % SECOND_NS / MILLISECOND_NS
-    )
+    let time = Duration::from_nanos(time);
+    format!("{}.{:03}", time.as_secs(), time.subsec_millis())
 }

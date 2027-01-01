@@ -217,7 +217,10 @@ impl Worker {
                 ..Changes::default()
             };
             let reported = self.leader.report(&mut journal, changes).await;
-            let failure = reported.as_ref().err().map(|e| e.report().to_string());
+            let failure = reported
+                .as_ref()
+                .err()
+                .map(|error| error.report().to_string());
             refused.update("simulated worker", failure);
             if reported.is_err() {
                 time::sleep(RETRY_INTERVAL).await;

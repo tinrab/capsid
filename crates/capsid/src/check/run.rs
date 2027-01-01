@@ -4,6 +4,7 @@ use capsid_client::Client;
 use capsid_error::Result;
 use capsid_model::{Name, private_network::ServicePort};
 use clap::Args;
+use tokio::signal::unix::{SignalKind, signal};
 
 use crate::{
     check::{
@@ -11,6 +12,7 @@ use crate::{
         options::{CheckArgs, service},
         report::Files,
     },
+    exit,
     output::Output,
 };
 
@@ -46,8 +48,11 @@ pub(crate) async fn run(args: RunArgs, client: &Client, output: Output) -> Resul
         .plan(service(&args.service)?, args.ledger, follower, Vec::new())?;
     let files = Files::create(args.check.out())?;
     let say = |line: &str| output.progress(line);
-    let reports = capsid_check::check(&plan, client, &files.path, &say)
-        .await
-        .map_err(failed)?;
-    files.show(&reports, output)
+    let mut interrupts = signal(SignalKind::interrupt())?;
+    // The faults that an interrupt leaves behind end at their time.
+    let reports = tokio::select! {
+        reports = capsid_check::check(&plan, client, &files.path, &say) => reports,
+        _ = interrupts.recv() => return Ok(exit::INTERRUPTED.into()),
+    };
+    files.show(&reports.map_err(failed)?, output)
 }

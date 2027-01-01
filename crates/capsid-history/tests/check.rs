@@ -69,7 +69,12 @@ fn random(rng: &mut Rng, shape: Shape) -> History {
         let choice = rng.below(10);
         let (call, answer) = match shape {
             Shape::List | Shape::Set if choice < 5 => {
-                let answer = Answer::Elements(elements(rng, &written));
+                let elements = elements(rng, &written);
+                let answer = if elements.is_empty() && rng.chance(50) {
+                    Answer::Value(None)
+                } else {
+                    Answer::Elements(elements)
+                };
                 (Call::Read { key }, Some(answer))
             }
             Shape::List | Shape::Set => (

@@ -6,7 +6,7 @@ use capsid_artifact::ImageBlobs;
 use capsid_authority::Authority;
 use capsid_client::Client;
 use capsid_core::{Category, files, len_u64};
-use capsid_error::{Error, Result};
+use capsid_error::Result;
 use capsid_model::{
     RequestId,
     api::route,
@@ -89,9 +89,7 @@ pub(crate) async fn deploy(api: &Path, options: &Options) -> Result<()> {
             request_id: RequestId::new(),
             spec: ledger::Spec::new(name.clone()),
         };
-        while started(client.post::<_, Ledger>(route::LEDGERS, &request).await)?.is_none() {
-            time::sleep(RETRY_INTERVAL).await;
-        }
+        let _: Ledger = answered(|| client.post(route::LEDGERS, &request)).await?;
     }
 
     for name in &options.buckets {
@@ -99,9 +97,7 @@ pub(crate) async fn deploy(api: &Path, options: &Options) -> Result<()> {
             request_id: RequestId::new(),
             name: name.clone(),
         };
-        while started(client.post::<_, Bucket>(route::BUCKETS, &request).await)?.is_none() {
-            time::sleep(RETRY_INTERVAL).await;
-        }
+        let _: Bucket = answered(|| client.post(route::BUCKETS, &request)).await?;
     }
 
     if let Some(service) = options.service()? {
@@ -109,9 +105,7 @@ pub(crate) async fn deploy(api: &Path, options: &Options) -> Result<()> {
             request_id: RequestId::new(),
             spec: network(options, service)?,
         };
-        while started(client.post::<_, Network>(route::NETWORKS, &request).await)?.is_none() {
-            time::sleep(RETRY_INTERVAL).await;
-        }
+        let _: Network = answered(|| client.post(route::NETWORKS, &request)).await?;
     }
 
     let request = workload::DeployRequest {
@@ -119,21 +113,10 @@ pub(crate) async fn deploy(api: &Path, options: &Options) -> Result<()> {
         spec: service(options)?,
         expect: None,
     };
-    while started(
-        client
-            .post::<_, Inspection>(route::WORKLOADS, &request)
-            .await,
-    )?
-    .is_none()
-    {
-        time::sleep(RETRY_INTERVAL).await;
-    }
-
+    let _: Inspection = answered(|| client.post(route::WORKLOADS, &request)).await?;
     for name in &options.ledgers {
         let tail = route::ledger_tail(name.as_ref());
-        while started(client.get::<Tail>(&tail).await)?.is_none() {
-            time::sleep(RETRY_INTERVAL).await;
-        }
+        let _: Tail = answered(|| client.get(&tail)).await?;
     }
 
     for socket in options.sockets() {
@@ -202,11 +185,17 @@ fn network(options: &Options, service: ServicePort) -> Result<NetworkSpec> {
     })
 }
 
-// `None` while the API, the leader, or a sequencer starts.
-fn started<T>(answer: capsid_client::Result<T>) -> Result<Option<T>> {
-    match answer.map_err(Error::from) {
-        Ok(answer) => Ok(Some(answer)),
-        Err(error) if matches!(error.category(), Category::Busy | Category::NotFound) => Ok(None),
-        Err(error) => Err(error),
+// Asks again while the API, the leader, or a sequencer starts.
+async fn answered<T, F>(ask: impl Fn() -> F) -> Result<T>
+where
+    F: Future<Output = capsid_client::Result<T>>,
+{
+    loop {
+        match ask().await {
+            Err(error) if matches!(error.category(), Category::Busy | Category::NotFound) => {
+                time::sleep(RETRY_INTERVAL).await;
+            }
+            answered => return Ok(answered?),
+        }
     }
 }

@@ -8,6 +8,7 @@ use std::{
 use capsid_client::Client;
 use capsid_core::millis;
 use capsid_history::{Answer, Call, History, Stage};
+use http::StatusCode;
 use tokio::time;
 
 use crate::{
@@ -339,9 +340,9 @@ async fn answered(address: &Address, asked: Asked) -> Result<Outcome> {
     let end = Instant::now() + START_TIMEOUT;
     loop {
         let outcome = asked.ask(address).await;
-        let refused = outcome
-            .status
-            .is_some_and(|status| status.is_client_error() || status.as_u16() == 501);
+        let refused = outcome.status.is_some_and(|status| {
+            status.is_client_error() || status == StatusCode::NOT_IMPLEMENTED
+        });
         if outcome.stage == Stage::Ok || outcome.broken || refused {
             return Ok(outcome);
         }

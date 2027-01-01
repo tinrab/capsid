@@ -2,7 +2,7 @@ use capsid_client::Client;
 use capsid_model::{Instance, Name, Runtime, ledger::Access};
 
 use crate::{
-    api::Api,
+    api::{Api, running},
     clients::Replica,
     error::{Error, Result},
     http::Address,
@@ -46,11 +46,23 @@ impl Subject {
     pub(crate) async fn find(plan: &Plan, client: &Client) -> Result<(Self, Vec<Replica>)> {
         let api = Api(client);
         let Service { workload, port } = &plan.database;
-        let mut replicas = api.replicas(workload).await?;
+        let inspection = api.workload(workload).await?;
+        let wanted = usize::from(inspection.workload.desired_replicas);
+        let mut replicas = running(inspection);
         replicas.sort_by_key(|(ordinal, _)| *ordinal);
         let Some((_, first)) = replicas.first() else {
             return Err(Error::invalid(format!("{workload} has no replica to test")));
         };
+        // Faults find a replica by its number, and clients by its place here.
+        let numbered = (0..)
+            .zip(&replicas)
+            .all(|(number, (ordinal, _))| number == *ordinal);
+        if !numbered || replicas.len() < wanted {
+            return Err(Error::busy(format!(
+                "{workload} has a replica that starts or is replaced, and a check needs all of them"
+            )));
+        }
+
         let ledger = plan.ledger.clone().or_else(|| appended(first));
         let movable = match &ledger {
             Some(ledger) => api
