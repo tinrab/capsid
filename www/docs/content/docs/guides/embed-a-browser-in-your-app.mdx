@@ -3,38 +3,68 @@ title: Embed a live browser in your web app
 description: Give each user of your web app a browser that an agent works in, show its screen on your page, and let the user take over when it asks.
 ---
 
-In this guide, you build a page with a browser in it.
-Your user types a task, and watches an agent do it.
+In this guide, you build a small web app with a live browser on its page.
+Your user types a task, and watches an AI agent do it in that browser.
 When the agent needs a password or a decision, the user gets the mouse and the keyboard, and hands the browser back when they're done.
 
-The browser runs in a sandbox, one for each user.
+Each user's browser is a Chromium in a sandbox, which is a small VM that Capsid runs on a Linux host of yours.
+Your page shows its screen in a frame.
 The agent runs in your app's server, so the key of its model never enters the sandbox.
 
 ## Before you start
 
-- The image of [the browser](/docs/guides/run-a-browser-for-an-agent#build-the-image), from `capsid browser build`.
-- [An edge](/docs/guides/serve-routes-over-https), and 2 GiB of free memory on the host for each user whose browser is awake.
+- A [host with Capsid](/docs/installation) that has KVM, or [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) and a daemon that runs as root.
+- The `capsid` command, there or [on your machine](/docs/guides/use-capsid-from-another-machine).
+- 40 GiB of free disk on the host to build the browser's image, and 2 GiB of free memory for each user whose browser is awake.
 - An API key from Anthropic, in `ANTHROPIC_API_KEY`.
 - Node 24 or newer.
 
+Make a directory for the app, and install Anthropic's library and Capsid's:
+
 ```sh
+mkdir live-browser && cd live-browser
 npm init -y && npm pkg set type=module
 npm install @anthropic-ai/sdk zod @capsidjs/sdk
 ```
 
-## Make a route to the screens
+## Build the browser's image
 
-Your page shows the browser in a frame, which loads from a route of your project.
-If the project has no [route to screens](/docs/guides/run-a-desktop-app-in-a-sandbox#share-the-screens) yet, make one:
+An [image](/docs/concepts/images) is the files that a sandbox starts with.
+This command builds one named `browser`, with Chromium from Debian, a screen, and Playwright:
 
 ```sh
-capsid route put screens --host screens.acme.example --screens --access people
+capsid browser build
 ```
 
-If the edge runs on your own machine, `screens.localhost` works as the host.
+It takes about 5 minutes.
+If `capsid image ls` lists `browser` already, skip it, and build it again every few weeks to get a newer Chromium.
 
-The users of your app don't need an account in Capsid.
-Your server makes a [link](/docs/reference/route#links) for each of them, which opens one screen.
+## Make a route to the screens
+
+The frame on your page loads the screen over HTTP.
+An **edge** is a host that accepts HTTP requests from outside, and a [route](/docs/concepts/routes) says what it serves at a host name.
+To try the app on one machine, turn your Capsid host into an edge that listens only there:
+
+```sh
+sudo capsid install --edge 127.0.0.1:8000
+```
+
+`capsid install` replaces the daemon's flags, so [pass the ones it had](/docs/guides/change-the-daemons-flags) too.
+If your own browser runs on another machine than Capsid, forward the port, and leave this running:
+
+```sh
+ssh -N -L 8000:127.0.0.1:8000 operator@server.example
+```
+
+Then make a route that serves the screens of all your browsers:
+
+```sh
+capsid route put screens --host screens.localhost --screens --access people
+```
+
+`people` are those who sign in to Capsid.
+The users of your app don't have to: your server makes a [link](/docs/reference/route#links) for each of them, which opens one screen for a limited time.
+[For real users](#before-your-users-get-it), the edge gets a public address and a certificate.
 
 ## Write the agent
 
@@ -235,7 +265,8 @@ createServer(async (request, response) => {
 
 `browserOf` finds the user's browser, or starts one.
 A browser sleeps 10 minutes after the last page that shows it was closed, and the next page or task wakes it with its tabs.
-The [profile](/docs/guides/keep-a-browser-signed-in#keep-a-profile) keeps the sign-ins even when the browser itself is removed.
+`profile` names a [volume](/docs/concepts/storage), a disk that outlives the sandbox, for Chromium's cookies and history.
+It keeps the sign-ins even when the browser itself is removed.
 
 A link of the kind `view` shows the screen and takes no input.
 While the agent asks, the page gets a `control` link instead, which `ask` ends afterwards.
@@ -313,22 +344,53 @@ Click **Done** below it, and the agent continues where you left the browser.
 Take `user` from your own sign-in, and `ORIGIN` from your configuration.
 When a user closes their account, remove their browser and its volume, as under [Clean up](#clean-up).
 
-Keep the browsers in a project of their own, and give your server a [token](/docs/concepts/access) for that project only.
-A quota in the project's [profile](/docs/concepts/profiles) limits the memory of the browsers that are awake together.
+Give the edge a public address.
+It needs port 443 free, a DNS record that points `screens.acme.example` at the host, and a certificate, here from Let's Encrypt:
+
+```sh
+sudo capsid install --edge 0.0.0.0:443 --edge-acme
+capsid certificate acme put \
+  --directory https://acme-v02.api.letsencrypt.org/directory \
+  --contact ops@example.com --agree-terms
+```
+
+Keep the browsers in a [project](/docs/concepts/projects) of their own, which is a space with its own sandboxes, images, and routes.
+Its [profile](/docs/concepts/profiles) limits what it can use, here 64 GiB of memory for the browsers that are awake together:
+
+```sh
+capsid profile put desks --memory 64GiB
+capsid project create desks --profile desks
+capsid project set desks --domain screens.acme.example
+capsid --project desks browser build
+capsid --project desks route put screens --host screens.acme.example --screens --access people
+```
+
+Your server then needs a [token](/docs/concepts/access), which can act in that project only:
+
+```sh
+capsid --project desks token create desk-server --role member --ttl 90d \
+  --credentials desk-server.json
+CAPSID_CREDENTIALS=desk-server.json node server.ts
+```
+
+The token works over the network, so the host needs [an address for its API](/docs/guides/use-capsid-from-another-machine) first.
 
 To show a user later what the agent did, start the browser with [`record`](/docs/reference/browser#recordings).
 
 ## Clean up
 
-Stop the server with Ctrl+C, and remove the browser with its profile.
-Leave out the last command if other sandboxes use the route.
+Stop the server with Ctrl+C, and remove the browser with its profile:
 
 ```sh
 capsid stop desk-ana && capsid rm desk-ana
 capsid volume rm desk-ana --yes
-rm -r agent.ts server.ts page.html package.json package-lock.json node_modules
 capsid route rm screens
+capsid image rm browser --yes
+cd .. && rm -r live-browser
 ```
+
+Keep the image if you want to start other browsers.
+To turn the edge off, run `sudo capsid install` again without `--edge`.
 
 ## Next
 

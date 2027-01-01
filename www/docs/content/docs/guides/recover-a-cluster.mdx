@@ -1,9 +1,11 @@
 ---
 title: Recover a cluster that lost its controllers
-description: Bring a cluster back when most or all controllers are gone, from one that survived or from a backup, and certify a host again.
+description: Restore the quorum of a Capsid cluster when most or all controllers are gone, from one that survived or a backup, and let back in a host that was off for weeks.
 ---
 
-In this guide, you bring back a cluster that has no leader.
+The **controllers** of a Capsid [cluster](/docs/concepts/clusters) keep its records and decide what runs on which host.
+One of them, the **leader**, makes the changes, and a majority of them has to run for that: two of three, or three of five.
+In this guide, you bring back a cluster that has no leader, so that you can deploy and start things again.
 How depends on what's left: enough controllers, one, or none.
 You also certify a host that was off for more than a week.
 
@@ -23,7 +25,7 @@ A sandbox with `--standby always` is paused after 20 seconds without one, and du
 
 ## Before you start
 
-- You need root on the controllers.
+- You need root on the controllers, in a cluster whose hosts were set up with [`capsid install`](/docs/installation) or `capsid cluster up`.
 - The rebuild needs no snapshot and no seal file besides the one that's on the controller.
 
 The examples use controllers at `10.0.0.10`, `10.0.0.12`, and `10.0.0.13`.

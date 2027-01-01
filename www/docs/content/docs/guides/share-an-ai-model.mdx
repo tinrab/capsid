@@ -3,12 +3,19 @@ title: Share an AI model between sandboxes
 description: Download a model from Hugging Face into a Capsid dataset with a token that stays secret, and read it from any number of sandboxes.
 ---
 
-In this guide, a sandbox downloads a model into a [dataset](/docs/concepts/datasets), and other sandboxes read it from there instead of downloading it again.
+In this guide, you download a model from Hugging Face once, and any number of sandboxes then read its weights from a shared copy.
+
+A **sandbox** is an isolated place where a program runs, in [Capsid](/docs) a small VM that starts from a Docker image.
+It starts with an empty disk, so without a shared copy, each one would download the model again, which for a large model takes minutes and gigabytes.
+The shared copy is a [dataset](/docs/concepts/datasets), a folder of files with a name and numbered versions.
+Every sandbox can read it, and none can change a version, so they all run exactly the same weights.
 
 ## Before you start
 
 You need a [host with Capsid](/docs/installation) with 10 GiB of disk to spare.
-The model here, SmolLM2, is public.
+Run the commands there, in a root shell.
+
+The model here, SmolLM2, is public and small, so you can try this without a GPU.
 For one that Hugging Face gives only to signed-in users, you also need an access token.
 
 ## Download the model
@@ -21,11 +28,16 @@ capsid run --rm --egress public --memory-mib 2048 --writable-mib 8192 \
   --dataset smollm:new=/model \
   docker.io/library/python:3.13-slim -- sh -c '
     pip install --quiet huggingface_hub &&
-    hf download HuggingFaceTB/SmolLM2-135M-Instruct --local-dir /model &&
+    hf download HuggingFaceTB/SmolLM2-135M-Instruct --exclude "onnx/*" --local-dir /model &&
     rm -rf /model/.cache'
 ```
 
-`--writable-mib` has to cover the model and the installed packages.
+- `--dataset smollm:new=/model` gives the sandbox an empty folder `/model`, and makes a version from what's in it at the end.
+- `--egress public` lets it reach the internet, which a sandbox can't by default.
+- `--writable-mib` has to cover the model and the installed packages, here 8 GiB.
+  The files are on the sandbox's own disk until the version is made.
+- `--exclude` leaves out copies of the weights in another format, ONNX, which are larger than the rest together.
+- `.cache` is what `hf` keeps for itself, and nobody needs it in the dataset.
 
 The version appears a moment after the program ends with status 0:
 
@@ -33,11 +45,14 @@ The version appears a moment after the program ends with status 0:
 capsid dataset inspect smollm
 ```
 
+If the program fails, Capsid drops the files, so a half-finished download never becomes a version.
+
 ### With an access token
 
-Store the token as a secret:
+Store the token as a [secret](/docs/concepts/secrets-and-identity#secrets), a value that Capsid keeps encrypted and gives only to the sandboxes that name it:
 
 ```sh
+read -rsp 'Token: ' HF_TOKEN
 printf '%s' "$HF_TOKEN" | capsid secret put hf-token
 ```
 
@@ -50,16 +65,46 @@ Then add `--secret-env HF_TOKEN=hf-token` to the `capsid run` above.
 capsid run --rm --dataset smollm=/model docker.io/library/python:3.13-slim -- ls -l /model
 ```
 
-The first sandbox on each [worker](/docs/concepts/clusters#roles) waits until the files are copied there.
+The list has the files of the repository, such as `config.json` and `model.safetensors`.
+This sandbox has no internet access.
+
+If you have several hosts, the first sandbox on each of them waits until the files are copied there.
 The next ones start right away, and all of them share that copy.
 
-In a [manifest](/docs/reference/manifest):
+Programs load the model from the folder as they'd load it by its name on Hugging Face.
+To see that, make an image with PyTorch and `transformers`, by installing them in a sandbox and saving its files:
+
+```sh
+capsid run -d --name torch-setup --egress public --memory-mib 2048 --writable-mib 8192 \
+  docker.io/library/python:3.13-slim -- sleep infinity
+capsid exec torch-setup -- pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
+capsid exec torch-setup -- pip install --no-cache-dir transformers
+capsid commit torch-setup torch-cpu
+```
+
+```python title="complete.py"
+from transformers import pipeline
+
+complete = pipeline("text-generation", model="/model")
+print(complete("The capital of France is", max_new_tokens=10)[0]["generated_text"])
+```
+
+```sh
+capsid run --rm --cpus 2 --memory-mib 2048 --dataset smollm=/model \
+  torch-cpu -- python3 -c "$(cat complete.py)"
+```
+
+It prints the sentence with a few more words.
+
+A service or a job, which Capsid runs from a file, its [manifest](/docs/reference/manifest), names the dataset there:
 
 ```toml
 [[datasets]]
 dataset = "smollm"
 target = "/model"
 ```
+
+Each uses the version that was the newest when you deployed it, so a new version reaches it only with the next deploy.
 
 ## Use files you already have
 
@@ -74,7 +119,8 @@ It sends only what is missing.
 
 ## Let the projects below read it
 
-If the dataset is in a [project above](/docs/concepts/projects) your customers' projects, share it:
+A [project](/docs/concepts/projects) is a space with its own sandboxes and datasets, for a team or a customer, and it can have projects below it.
+If the dataset is in a project above your customers' projects, share it:
 
 ```sh
 capsid dataset share smollm --with subtree
@@ -85,10 +131,13 @@ They mount it by the same name, and can't change it.
 ## Clean up
 
 ```sh
+capsid rm --force torch-setup
+capsid image rm torch-cpu --yes
 capsid dataset rm smollm --yes
+rm complete.py
 ```
 
-This is refused while a sandbox, or something that you deployed, mounts the dataset.
+Capsid refuses to remove the dataset while a sandbox, or something that you deployed, mounts it.
 If you stored a token, remove it with `capsid secret rm hf-token`.
 
 ## Next

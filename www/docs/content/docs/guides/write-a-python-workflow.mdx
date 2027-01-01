@@ -1,15 +1,28 @@
 ---
 title: Write a Python workflow that survives restarts
-description: Write a Python function that charges an order once, sleeps, and waits for an approval, even if its sandbox or the daemon restarts.
+description: Write a Python workflow that charges an order once, sleeps, and waits for an approval, even if its server restarts, with no database or queue.
 ---
 
-In this guide, you write a function that charges an order, sleeps for two minutes, and waits for an approval before it ships.
-The recorded charge isn't repeated when the call runs again, and no sandbox runs while the call waits.
+In this guide, you write a Python function that charges an order, sleeps for two minutes, and waits for an approval before it ships.
+It continues where it was after a crash or a restart, and doesn't charge a second time.
+While it waits, which can take days, no process runs for it.
+
+It runs on your own Linux host in Capsid, which starts your code in a small VM whenever there's something to do.
+Capsid records the result of each finished step, so a later start of the code skips that step.
+You need no database or queue for this.
 
 ## Before you start
 
-You need the [Python SDK](/docs/guides/deploy-python-functions#install-the-sdk) and access to a daemon.
-To restart the daemon, as one step does, you need root on its host.
+You need a Linux host with [Capsid](/docs/installation) and Python 3.12 or later.
+Run the commands there in a root shell, which `sudo -i` opens.
+
+Install Capsid's Python package in a virtual environment:
+
+```sh
+python3 -m venv venv
+. venv/bin/activate
+pip install capsidpy
+```
 
 ## Write the function
 
@@ -40,14 +53,21 @@ if __name__ == "__main__":
     print(call.id)
 ```
 
+`@app.function` makes `fulfil` a [function](/docs/concepts/functions), code that Capsid runs once for each **call**.
+`charge` stands for the request to your payment provider.
+
+Three functions make the call survive:
+
 - `capsidpy.step("charge", charge, order)` runs `charge(order)` and records what it returned, under the name `charge`.
-- `capsidpy.sleep(120)` records when the sleep ends, and stops the attempt.
+- `capsidpy.sleep(120)` records when the sleep ends, and stops this start of the code, the **attempt**.
   After that time, the call runs again from the top.
   The step then returns the recorded receipt without charging, and the sleep returns at once.
 - `capsidpy.receive("approval", timeout=3600)` stops the attempt in the same way until a message named `approval` arrives.
   After an hour without one, it raises `capsidpy.TimedOut`.
 
 ## Start a call
+
+Run the file, which deploys the function and then starts a call for the order `A-1001`:
 
 ```sh
 python3 orders.py
@@ -59,7 +79,7 @@ b7d5f7b5-5060-475d-a864-f805d3c5584a
 
 This is the ID of the call, which you need later.
 
-While the call sleeps, it's back in the queue, and no sandbox runs for it:
+While the call sleeps, it's back in the queue, and no VM, or **sandbox** in Capsid's words, runs for it:
 
 ```sh
 capsid function ls
@@ -74,6 +94,7 @@ orders-fulfil  1         active  1       0        0          -
 
 ## Restart the daemon
 
+The daemon is the part of Capsid that keeps the calls.
 Restart it while the call sleeps, as a crash or an upgrade would:
 
 ```sh
@@ -90,8 +111,8 @@ capsid function inspect orders-fulfil
       until: 1796984412778
 ```
 
-The controllers store the step's result and the end of the sleep with the call.
-The restart changes neither, and a restart of the workers doesn't either.
+The daemon stores the step's result and the end of the sleep on disk, so the restart changes neither.
+In a cluster, the controllers store them, and the loss of a worker changes nothing either.
 
 When the two minutes are over, the call runs again and waits for the message:
 
@@ -109,6 +130,9 @@ The times are in milliseconds since the Unix epoch.
 
 ## Send the approval
 
+The approval is a message to the call, under the name that `receive` waits for.
+Send it, and wait for the result:
+
 ```sh
 capsid function send CALL_ID approval true
 capsid function result CALL_ID
@@ -119,7 +143,15 @@ capsid function result CALL_ID
 ```
 
 The message is JSON, and `null` if you leave it out.
-From Python, use `capsidpy.Call("CALL_ID", function="orders-fulfil").send("approval", True)`.
+Your own application, such as the page where somebody approves orders, can send it from Python:
+
+```python
+import capsidpy
+
+capsidpy.Call("CALL_ID", function="orders-fulfil").send("approval", True)
+```
+
+It needs the ID of the call, so store that with the order when you start it.
 
 The logs hold what the last attempt printed:
 

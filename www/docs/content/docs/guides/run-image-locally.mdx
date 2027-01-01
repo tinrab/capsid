@@ -3,17 +3,84 @@ title: Run a Docker image in a VM without root or a daemon
 description: Run an image in a Firecracker VM on your own machine with capsid run --local, without root or a daemon to manage, or as a plain process.
 ---
 
-`capsid run --local` runs an image on the machine where you type it, in a Firecracker VM of its own.
-On a machine without KVM, it uses gVisor instead.
-A CI runner, or an agent on your machine, can use it to run code it doesn't trust, without root.
+In this guide, you run a Docker image in a Firecracker VM with one command, as an ordinary user, and nothing keeps running afterwards.
+A CI runner, or an agent on your machine, can use it to run code that it doesn't trust.
+
+The command is `capsid run --local`, from [Capsid](/docs).
+It pulls the image, makes a disk from it, and boots a small VM with its own kernel from that disk.
+Programs in a container share your kernel instead, and Docker's own daemon usually runs as root.
+
+You need root once, to let your user start VMs and to install what gives them a network.
 
 ## Before you start
 
-You need an x86-64 Linux machine with KVM that is set up for VMs without root.
-Follow [Run Capsid without root](/docs/guides/run-capsid-without-root) up to and including "Unpack the release", and stop before you start the daemon.
-That installs `pasta` for the network, lets your user open `/dev/kvm` and make user namespaces, and puts the release into `~/capsid`.
+- An x86-64 Linux machine with KVM, systemd, and cgroup v2, and 17 GiB of free disk space in your home directory.
+  Without KVM, `capsid run --local` uses [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) instead, which you install yourself.
+- Root once, for the next step.
+- For [an image you built](#run-an-image-you-built), Docker with buildx.
 
-For [an image you built](#run-an-image-you-built), you also need Docker with buildx.
+## Prepare the machine
+
+These commands are for Debian and Ubuntu.
+On other distributions, install the packages that have `pasta`, `ip`, `nft`, `sysctl`, and `mkfs.ext4`.
+
+```sh
+sudo apt-get install -y passt iproute2 nftables procps e2fsprogs
+sudo usermod -aG kvm "$USER"
+sudo loginctl enable-linger "$USER"
+```
+
+- `pasta` connects VMs to the network without root.
+- The group `kvm` may open `/dev/kvm`, which starts VMs.
+- Capsid runs each VM as a unit of your user's systemd manager, which limits its memory and CPU time.
+  With lingering, the manager also runs while you aren't signed in, as on a CI runner.
+
+Ubuntu 24.04 lets a program make a user namespace only if its AppArmor profile says so, and Capsid shuts each VM into one.
+On Ubuntu, save this profile for the `capsid` that you put into your home directory in the next step:
+
+```txt title="/etc/apparmor.d/capsid"
+abi <abi/4.0>,
+include <tunables/global>
+
+profile capsid @{HOME}/capsid/bin/capsid flags=(unconfined) {
+  userns,
+}
+```
+
+```sh
+sudo apparmor_parser -r /etc/apparmor.d/capsid
+```
+
+Your systemd manager still runs without the group `kvm`, also after you sign in again.
+Restart the machine, and sign in:
+
+```sh
+sudo reboot
+```
+
+## Get Capsid
+
+Pick a [release](https://github.com/tinrab/capsid/releases), and put the number from its title, such as `0.1.0`, in place of `NUMBER`:
+
+```sh
+VERSION=NUMBER
+curl -fLO https://github.com/tinrab/capsid/releases/download/v$VERSION/capsid-$VERSION-x86_64-linux.tar.gz
+curl -fLO https://github.com/tinrab/capsid/releases/download/v$VERSION/SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+The archive has the `capsid` command, Firecracker, and the kernel that every VM boots.
+Unpack it into your home directory:
+
+```sh
+mkdir -p ~/capsid
+tar -xzf capsid-$VERSION-x86_64-linux.tar.gz -C ~/capsid --strip-components=1
+export PATH="$HOME/capsid/bin:$PATH"
+export CAPSID_GUEST_ASSETS=~/capsid/guest/builder.json
+```
+
+`CAPSID_GUEST_ASSETS` tells `capsid` where that kernel is.
+Add the two lines with `export PATH` and `export CAPSID_GUEST_ASSETS` to your shell's startup file too.
 
 Check the setup:
 
@@ -21,10 +88,20 @@ Check the setup:
 capsid doctor --storage-path ~ --guest-assets ~/capsid/guest/builder.json
 ```
 
+Every line except `userfaultfd` has to start with `PASS`, and `runtime_mode` says `confined`, which means that Capsid runs without root.
+Under a line with `FAIL` is what to do about it.
+
+If `user_systemd` fails, your systemd manager may not limit CPU time.
+Make the directory with `sudo mkdir -p /etc/systemd/system/user@.service.d`, save this file, and restart the machine:
+
+```ini title="/etc/systemd/system/user@.service.d/delegate.conf"
+[Service]
+Delegate=cpu cpuset io memory pids
+```
+
 ## Run an image
 
 ```sh
-export CAPSID_GUEST_ASSETS=~/capsid/guest/builder.json
 capsid run --local docker.io/library/python:3.13-alpine -- python -c 'print("hello")'
 ```
 
@@ -32,8 +109,11 @@ capsid run --local docker.io/library/python:3.13-alpine -- python -c 'print("hel
 hello
 ```
 
-You see the program's output, and `capsid` exits with its status.
-The command starts a daemon for this one run and stops it afterwards.
+You see the program's output, and `capsid` exits with its status, so a script or a CI job notices a failure.
+The first run takes longer, because it pulls the image and makes the disk.
+
+Capsid usually runs as a **daemon**, a service that starts the VMs.
+Here, the command starts a daemon for this one run and stops it afterwards.
 
 Ctrl-C stops the program.
 Its files are deleted when it ends, unless you add `--keep`.
@@ -44,7 +124,15 @@ Only one run at a time can use the directory, so give a second run another one, 
 
 ## Run an image you built
 
-In the folder of your Dockerfile, export the image as an OCI layout, and give its directory to `--layout`:
+The command can't see the images that Docker has built.
+So export the image as an OCI layout, a directory with all of its files, and give that directory to `--layout`.
+
+This Dockerfile serves its directory on port 8000:
+
+```dockerfile title="Dockerfile"
+FROM docker.io/library/python:3.13-alpine
+CMD ["python", "-m", "http.server", "8000"]
+```
 
 ```sh
 docker buildx build --output type=oci,tar=false,dest=built .
@@ -52,13 +140,19 @@ capsid run --local --layout built -p 8000:8000 built
 ```
 
 If Docker answers that its driver doesn't support the OCI exporter, run `docker buildx create --use` first.
-`-p` opens the program's port 8000 on the same port of your machine.
+`built` at the end is the name that the image gets here.
+`-p` opens the program's port 8000 on the same port of your machine, so `curl http://127.0.0.1:8000` in another terminal lists the files in the image.
 
 ## What the program can reach
 
 A local run gives the program public egress by default, and blocks your machine's own addresses and private ranges.
 `--egress none` takes the network away.
-Without root, Capsid confines the VM itself instead of using Firecracker's jailer. [Runtimes](/docs/architecture/runtimes#firecracker) compares both.
+
+A VM is a process of Firecracker on your machine.
+Firecracker's own tool for locking that process in, the jailer, needs root.
+Without root, Capsid confines the process itself: it has no capabilities, and sees only the VM's files and the devices it needs.
+[Runtimes](/docs/architecture/runtimes#firecracker) compares both.
+Somebody who breaks out of the VM and of that is your user, and not root.
 
 ## Run it as a plain process
 
@@ -89,8 +183,9 @@ Capsid refuses what the host runtime can't do: egress policies, private networks
 
 ## Use the host runtime with a daemon
 
-On a [host with a daemon](/docs/installation), you can allow the host runtime for some projects.
-The daemon has to offer it, and the project's [profile](/docs/concepts/profiles) has to list it.
+On a [host where Capsid is installed](/docs/installation), a daemon keeps programs running for you, and you can allow the host runtime for some projects there.
+A [project](/docs/concepts/projects) is a space with its own programs and limits, and its [profile](/docs/concepts/profiles) is the set of these limits.
+The daemon has to offer the host runtime, and the project's profile has to list it.
 `capsid install` replaces the daemon's flags, so [pass the ones it has](/docs/guides/change-the-daemons-flags) too:
 
 ```sh
@@ -107,11 +202,17 @@ On an installed host that's root, so they are root on your host.
 
 ## Clean up
 
-This removes the images and everything else that local runs kept:
+This removes the images and everything else that local runs kept, and Capsid itself:
 
 ```sh
-rm -rf ~/.local/state/capsid
+rm -rf ~/.local/state/capsid ~/capsid
+rm -rf Dockerfile built capsid-*-x86_64-linux.tar.gz SHA256SUMS
+sudo rm -f /etc/apparmor.d/capsid
+sudo loginctl disable-linger "$USER"
 ```
+
+If you added `delegate.conf`, remove it with `sudo rm /etc/systemd/system/user@.service.d/delegate.conf`.
+Take the two lines out of your shell's startup file, and leave the group with `sudo gpasswd -d "$USER" kvm` if nothing else needs it.
 
 On the host with the daemon, remove the sandbox, the project, and the profile.
 Then run `capsid install` with the daemon's other flags, if it had any, and without `--allow-host-runtime`:

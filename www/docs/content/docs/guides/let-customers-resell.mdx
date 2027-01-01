@@ -1,23 +1,46 @@
 ---
 title: Let your customers resell sandboxes
-description: Give a customer's project customers of its own, with plans and prices that they set, and run their backend as a script.
+description: Let a reseller create customers, plans, and prices of their own within the limits that you sell them, and run its sign-up backend as a script.
 ---
 
+If you sell [sandboxes](/docs/concepts), which are VMs or containers on servers of yours, a customer may want to sell them on: an agency to its clients, or a product to its users.
 In this guide, one of your customers, `cedar`, gets customers of its own.
-It makes their plans, tokens, and prices, within the limits that you sold to it.
+It makes their plans, tokens, and prices, within the limits that you sold to it, and you have no work with them.
 Then its backend runs as a script in its project, without a token to store.
+
+In Capsid, each customer has a [project](/docs/concepts/projects), a space with its own sandboxes, names, and access.
+A project can have others below it, which is how a customer gets customers.
+Its limits are in a [profile](/docs/concepts/profiles), which is what you sell as a plan.
 
 ## Before you start
 
-- A host whose API is on the network, as in [Let people in with tokens](/docs/guides/use-capsid-from-another-machine#let-people-in-with-tokens).
-- For the address of the backend, an [edge](/docs/concepts/routes) that serves a domain of yours, here `apps.example`.
-  The DNS record `*.apps.example` must point at it, and it must [get a certificate for each route](/docs/guides/serve-routes-over-https) or have one for `*.cedar.apps.example`.
+- A [host with Capsid](/docs/installation), or a cluster, and root on it.
+  In a cluster, that's a controller.
+- For the address of the backend at the end, a domain of yours, here `apps.example`, whose DNS record `*.apps.example` points at the host, and port 443 of the host open to the internet.
 
-[Build a platform that sells sandboxes](/docs/guides/build-a-platform) explains plans, tokens, and bills for customers without customers of their own.
+[Build a platform that sells sandboxes](/docs/guides/build-a-platform) has more about plans, tokens, and bills for customers without customers of their own.
+
+## Open the API to your customers
+
+By default, only root on the host can use Capsid, and your customers connect over TLS.
+If you set up your hosts with [`capsid cluster up`](/docs/guides/set-up-a-cluster), or already use tokens from other machines, the API is open, and you can skip this step.
+Otherwise, run these on the host, with the address that clients use in `--api-listen`, and the host's private address in `--endpoint`:
+
+```sh
+systemctl cat capsid | grep ExecStart
+sudo capsid install --api-listen 203.0.113.10:7443
+sudo capsid cluster init --endpoint 10.0.0.10:7000
+```
+
+- `capsid install` replaces the daemon's flags, so add the other ones that the first command shows, except `--guest-assets` and `--seal-file`.
+- Open port 7443 in the host's firewall.
+- `--endpoint` is where other hosts would join this one later, and you can't change it without a [rebuild](/docs/reference/cli/clusters#capsid-cluster-rebuild).
+  A host without a private address can use `127.0.0.1:7000`, and then no other host can join.
 
 ## Create the reseller
 
-As root on the host, make a profile that allows projects and a domain, and a project with it:
+As root on the host, make a profile that allows projects and a domain, and a project with it.
+The quotas count everything that the reseller and all its customers use together:
 
 ```sh
 capsid profile put reseller --vcpus 64 --memory 128GiB --instances 200 \
@@ -27,13 +50,14 @@ capsid project create cedar --kind platform --profile reseller
 
 `--kind` is a word of your own, which Capsid only stores.
 
-Give the reseller an `admin` token for the project:
+Give the reseller an `admin` token for the project, with which it can do everything there and in the projects below:
 
 ```sh
 capsid --project cedar token create cedar-backend --role admin --ttl 90d --credentials cedar.json
 ```
 
-Everything from here on is done by the reseller, who adds the token as a context:
+Everything from here on is done by the reseller, on a machine of its own with the [`capsid` command](/docs/installation#install-only-the-command).
+It adds the token as a context, a name that stands for the host and the token in later commands:
 
 ```sh
 capsid context add cedar --credentials cedar.json
@@ -75,7 +99,9 @@ In your own export, the reseller's customers are projects like all others.
 
 ## Run the backend as a script
 
-A [script](/docs/reference/script-bindings#the-project-api) in `cedar` can create customers too.
+The reseller needs a backend that creates a customer when somebody signs up.
+It can be a [script](/docs/concepts/scripts), JavaScript that Capsid runs for each request, so the reseller needs no server.
+A script in `cedar` can use the project's API through `env.CAPSID`, without a token.
 It sees its own project and those below, with the roles that you grant it.
 
 ```toml title="backend/script.toml"
@@ -101,6 +127,8 @@ export default {
 };
 ```
 
+The script passes the customer's name and plan on to `POST /v1/projects`, which creates a project.
+
 ```sh
 capsid --context cedar script deploy backend
 capsid --context cedar access grant admin --to script/backend
@@ -115,6 +143,19 @@ In `capsid activity`, its requests are listed under the script's name.
 
 ## Give the backend an address
 
+A **route** leads the requests for a host name to the script, and an **edge** accepts them from the internet on port 443.
+If you have no edge, make the host one, as root, with a certificate for each route from Let's Encrypt.
+The first command replaces the daemon's flags again, so it has the one from before:
+
+```sh
+sudo capsid install --api-listen 203.0.113.10:7443 --edge 0.0.0.0:443 --edge-acme
+sudo capsid certificate acme put \
+  --directory https://acme-v02.api.letsencrypt.org/directory \
+  --contact ops@example.com --agree-terms
+```
+
+The reseller then makes the route and a key for it:
+
 ```sh
 capsid --context cedar route put signup --script backend
 capsid --context cedar route inspect signup
@@ -122,7 +163,7 @@ capsid --context cedar key create signup-form --route signup
 ```
 
 The route's host is `signup.cedar.apps.example`, below the domain in the profile.
-The website that takes the sign-ups sends the key that `key create` prints:
+Once `capsid --context cedar route ls` shows its certificate as `ready`, the website that takes the sign-ups can call it with the key that `key create` prints, here in `KEY`:
 
 ```sh
 curl https://signup.cedar.apps.example/ \
@@ -144,11 +185,18 @@ As root on the host:
 ```sh
 capsid project rm cedar --purge --yes
 capsid profile rm reseller
-capsid context rm cedar
-rm cedar.json fir-app.json
+rm cedar.json
 ```
 
 This removes the reseller with all its customers and everything they have.
+If you made the host an edge for this guide, run `capsid certificate acme rm`, and `capsid install` again without `--edge` and `--edge-acme`.
+
+On the reseller's machine:
+
+```sh
+capsid context rm cedar
+rm cedar.json fir-app.json
+```
 
 ## Next
 

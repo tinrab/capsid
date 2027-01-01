@@ -1,21 +1,27 @@
 ---
 title: Build many 3D models with a Blender script
-description: Run a Blender script for a list of names in many sandboxes at once, and download a .glb file for each.
+description: Run a Blender Python script for a list of names in many sandboxes at once, and download a .glb file for each.
 ---
 
 In this guide, a Python script builds a low-poly tree for each name in a list, and exports it as a `.glb` file for a game.
-The sandboxes build many at once, and the files arrive in a directory of your project.
+Many copies of Blender work on the list at once, and the files arrive in a directory on your machine.
 Then you render a picture of each.
+
+Each Blender runs in a sandbox, which is a small VM that Capsid runs on your Linux hosts, its **workers**.
+You don't need Blender or a graphics card on any machine.
 
 ## Before you start
 
-- The `capsid` command, on the host where [Capsid is installed](/docs/installation) or [connected to it](/docs/guides/use-capsid-from-another-machine).
-- At least one worker with 4 GiB of memory and 10 GiB of disk free.
+- A [host with Capsid](/docs/installation) that has KVM, or [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) and a daemon that runs as root.
+- 4 GiB of memory and 10 GiB of disk free on the host.
+  With [more workers](/docs/guides/add-workers), more sandboxes run at once.
+- The `capsid` command, on the host itself or [on your own machine](/docs/guides/use-capsid-from-another-machine).
 
-You don't need Blender on any machine.
 Capsid pulls an image with Blender 5.3.1 the first time.
 
 ## Write the script
+
+Make a directory for the game, with one for its tools:
 
 ```sh
 mkdir -p game/tools
@@ -106,7 +112,7 @@ capsid blender run --only tools --each-line names.txt --batch 20 --out assets/mo
   Starting Blender takes longer than building a small model, so batches save time.
 - `--only tools` uploads that directory and nothing else.
 
-Ten sandboxes do the work, as many at once as the workers have room for:
+Ten jobs do the work, each in a sandbox of its own, as many at once as the workers have room for:
 
 ```txt
 10 jobs in group blender-99e1ca9e, up to 10 at once
@@ -187,8 +193,8 @@ capsid dataset rm blender-src --yes
 capsid dataset rm blender-out --yes
 ```
 
-This removes the uploads.
-Your files stay.
+This removes what Capsid keeps of the uploads and the results, in two [datasets](/docs/concepts/datasets), which are versioned directories of files.
+The directory `game` with your models stays.
 If jobs failed, `capsid job-group rm GROUP` removes them with their logs.
 
 ## Next

@@ -1,12 +1,25 @@
 ---
 title: Autoscale a service with its load
-description: Set the number of replicas yourself, let it follow connections or requests, and stop a service that nobody uses.
+description: Scale a web service on your own server up and down with its connections or HTTP requests, and to zero when nobody uses it.
 ---
 
-In this guide, a service gets more replicas while many clients are connected, and fewer when they leave.
+In this guide, a web service on your own Linux host gets more VMs while many clients are connected, and fewer when they leave.
 Then you let it stop completely, so that it uses no memory until the next client connects.
 
+Capsid starts the service from a Docker image, in small VMs that it calls **replicas**.
+It opens one port on the host for all of them, so it can count the connections, and compares them with what you say one replica can take.
+
+## Before you start
+
+You need a Linux host with [Capsid](/docs/installation), and port 8081 free on it.
+Run the commands there in a root shell, which `sudo -i` opens.
+
+If the host has no KVM, as is the case for many rented VMs, add the line `runtime = "gvisor"` below `kind` in the manifest.
+It then runs in [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) instead of a VM.
+
 ## Deploy a service
+
+A **manifest** is a file that describes a program for Capsid, here a [service](/docs/concepts/workloads#services) that starts with one replica:
 
 ```toml title="gallery.toml"
 name = "gallery"
@@ -28,7 +41,12 @@ path = "/"
 
 ```sh
 capsid deploy gallery.toml
+curl -s http://127.0.0.1:8081 | grep title
 ```
+
+`published_ports` sends the connections to port 8081 of the host to port 80 of the replicas.
+`[readiness]` tells Capsid when a replica can take them: once `GET /` answers.
+Autoscaling needs this check more than other services do, because replicas start while clients are waiting.
 
 ## Set the number yourself
 
@@ -87,42 +105,6 @@ Their open connections have 5 seconds to finish, or `drain_timeout_ms` under `[u
 
 If `progress` isn't `balanced`, it says what Capsid waits for, such as `observing` while a window runs, or `blocked` with a `reason`.
 
-## Count requests instead
-
-A client that keeps an idle connection open counts as load on a published port.
-For HTTP, a [route](/docs/concepts/routes) counts the requests that are in progress or waiting, so idle connections don't matter.
-Add the service's port above the first `[table]` of the file:
-
-```toml
-exposed_ports = [80]
-```
-
-Then replace the `[autoscale.source]` table:
-
-```toml
-[autoscale.source]
-kind = "http"
-concurrency_per_replica = 4
-```
-
-An open WebSocket counts as a request.
-[Give a service a name and keys](/docs/guides/deploy-a-web-service#give-it-a-name-and-keys) shows how to put a route in front.
-
-Services that use their CPU rather than many connections can scale by `cpu_percent`; the [manifest reference](/docs/reference/manifest#autoscaling) has its rules.
-
-## Pause autoscaling
-
-`capsid scale` and `capsid workload rollback` pause autoscaling, so that it doesn't undo what you did.
-To pause it without a change, and to let it work again:
-
-```sh
-capsid workload autoscale pause gallery
-capsid workload autoscale resume gallery
-```
-
-Resuming is refused while the number of replicas is below `min_replicas` or above `max_replicas`.
-Deploying an unchanged `[autoscale]` table keeps the pause and the number of replicas.
-
 ## Stop it when nobody uses it
 
 Set `min_replicas = 0` in `gallery.toml`, and deploy it:
@@ -146,8 +128,8 @@ The next connection starts a replica and waits until it's ready:
 curl -s http://127.0.0.1:8081 | grep title
 ```
 
-- The service needs a readiness check.
-  Without one, a connection can reach the replica before your program listens.
+- The first client waits for the start of a VM and of your program.
+  If your program starts slowly, let the service [sleep](/docs/guides/let-idle-sandboxes-sleep#let-a-service-sleep) instead, which keeps its memory, or [start it from a checkpoint](/docs/guides/start-replicas-from-a-checkpoint).
 - A connection to a published port waits for at most a minute, and 32 can wait at once.
   A request to a route waits for at most its `--wait-timeout`, 5 minutes by default.
 - An open connection keeps the service running until it has been silent for 5 minutes.
@@ -156,19 +138,90 @@ curl -s http://127.0.0.1:8081 | grep title
 - A UDP packet doesn't start a replica.
 - In a cluster, a connection also waits while the controllers elect a leader.
 
-To keep the memory of a program instead of starting it again each time, let the service [sleep](/docs/guides/let-idle-sandboxes-sleep#let-a-service-sleep).
+## Count HTTP requests instead
+
+A client that keeps an idle connection open counts as load on a published port.
+Browsers and HTTP clients do that all the time, so for HTTP it's better to count the requests that are in progress or waiting.
+Capsid can do this for requests that come through a [route](/docs/concepts/routes), a host name that leads to the service.
+
+Routes need an **edge**, a daemon that accepts HTTP requests.
+Turn it on for this host:
+
+```sh
+capsid install --edge 127.0.0.1:8000
+```
+
+`capsid install` replaces the daemon's flags, so [repeat the ones you use](/docs/guides/change-the-daemons-flags).
+
+In `gallery.toml`, let routes reach port 80 with a line above the first `[table]`:
+
+```toml
+exposed_ports = [80]
+```
+
+Then replace the `[autoscale.source]` table:
+
+```toml
+[autoscale.source]
+kind = "http"
+concurrency_per_replica = 4
+```
+
+Deploy the file again, and create the route with an API key for your clients:
+
+```sh
+capsid deploy gallery.toml
+capsid route put gallery --service gallery --port 80
+capsid key create gallery-client --route gallery
+```
+
+`capsid key create` prints the key in `secret`, and only this once.
+Send it with each request:
+
+```sh
+export KEY=csk_…
+curl -s http://gallery.localhost:8000 -H "Authorization: Bearer $KEY" | grep title
+```
+
+With more than 4 requests in progress for each replica, Capsid now adds replicas, and a request starts one if there is none.
+An open WebSocket counts as a request.
+Open connections to the published port still count as well, so remove `published_ports` once all clients use the route.
+An update can't change the published ports, so remove the service and deploy it again.
+
+For clients on the internet, give the route a real name with `--host gallery.example.com`, and let the edge [serve HTTPS](/docs/guides/serve-routes-over-https).
+
+Services that use their CPU rather than many connections can scale by `cpu_percent`; the [manifest reference](/docs/reference/manifest#autoscaling) has its rules.
+
+## Pause autoscaling
+
+`capsid scale` and `capsid workload rollback` pause autoscaling, so that it doesn't undo what you did.
+To pause it without a change, and to let it work again:
+
+```sh
+capsid workload autoscale pause gallery
+capsid workload autoscale resume gallery
+```
+
+Resuming is refused while the number of replicas is below `min_replicas` or above `max_replicas`.
+Deploying an unchanged `[autoscale]` table keeps the pause and the number of replicas.
 
 ## When clients connect through a proxy
 
-[`capsid proxy serve`](/docs/guides/publish-a-tcp-service-through-a-proxy) reports the connections it carries, and they count too.
+A published port is on one host.
+[`capsid proxy serve`](/docs/guides/publish-a-tcp-service-through-a-proxy) gives a service a fixed address on another machine, such as a load balancer's.
+It reports the connections it carries, and they count too.
 While Capsid can't reach a proxy, the service can grow but not shrink, because nobody knows what the proxy carries.
 After 5 minutes, Capsid stops waiting for that proxy.
 
 ## Clean up
 
 ```sh
+capsid key rm gallery-client
+capsid route rm gallery
 capsid workload rm gallery
 ```
+
+If you added the edge only for this guide, run `capsid install` with [the daemon's other flags](/docs/guides/change-the-daemons-flags) and without `--edge`.
 
 ## Next
 

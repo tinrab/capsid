@@ -1,11 +1,19 @@
 ---
 title: Connect services on a private network
-description: Let Capsid sandboxes call each other by name without publishing ports, and choose who may call what.
+description: Let containers or VMs call each other by service name without publishing ports, on one host or several, and choose who may call what.
 ---
 
+A web application often needs services that nobody else should reach, such as a database or an internal API.
+In this guide, two sandboxes share a **private network**, so that `storefront` can call `catalog` at `http://catalog:8080`, and no port is open on the host.
+Then you choose who may call the catalog, and with which requests.
+
+A [sandbox](/docs/concepts) is a VM or a container that Capsid starts from an image.
 Sandboxes can't reach each other by default, even on the same host.
-In this guide, you put two of them on a private network, so that `storefront` can call `catalog` by name.
-Then you choose who may call it, and with which requests.
+On a private network, one offers a service under a name, and the others connect to that name, also from another host of the cluster.
+
+## Before you start
+
+You need a [host with Capsid](/docs/installation), and room for two small sandboxes.
 
 ## Create the network
 
@@ -16,6 +24,7 @@ capsid network create retail --service catalog:8080
 ```
 
 You can't add a service to a network later, so list all of them here.
+To get another one, create a second network and start the sandboxes again on it.
 
 ## Add the two sides
 
@@ -29,6 +38,7 @@ capsid run -d --name storefront --network retail --allow-service catalog:8080 \
 ```
 
 `--private-service` makes a sandbox provide a service, and `--allow-service` lets it call one.
+Both have to be there: being on the network isn't enough, so a sandbox reaches only the services that you named for it.
 
 Call the catalog by its name:
 
@@ -59,7 +69,7 @@ capsid run -d --name catalog --network retail --private-service catalog:8080 \
 ```
 
 A sandbox that you start with `capsid run` is `instance/NAME`.
-The replicas of a service are `workload/NAME`.
+The sandboxes of a service or a job that you [deploy](#write-it-in-a-manifest) are `workload/NAME`.
 
 ## Allow only some requests
 
@@ -84,11 +94,14 @@ urllib.error.HTTPError: HTTP Error 403: Forbidden
 ```
 
 With rules on a port, the program learns who calls from the `capsid-caller` header, here `instance/storefront`.
-Callers can't fake it.
+Capsid removes that header from what the caller sent, so callers can't fake it, and the program needs no passwords to tell them apart.
 
 ## Write it in a manifest
 
-A service that you deploy has the same settings in `[private_network]`:
+`capsid run` starts one sandbox.
+For a service that should keep running, describe it in a file, a [manifest](/docs/concepts/workloads).
+Capsid then keeps the number of sandboxes in `replicas` running, and replaces one that fails.
+`[private_network]` has the same settings as the options above:
 
 ```toml title="pricing.toml"
 name = "pricing"
@@ -115,7 +128,23 @@ capsid deploy pricing.toml
 capsid stop catalog && capsid rm catalog
 ```
 
-Each connection to `catalog:8080` now goes to a replica that's ready.
+`pricing` is the name of the workload, and callers still use the name of the service that it provides, `catalog`.
+Each connection to `catalog:8080` goes to a replica that's ready, and the replicas can be on different hosts.
+`storefront` gets the same answer as before:
+
+```sh
+capsid exec storefront -- python3 -c \
+  'import urllib.request; print(urllib.request.urlopen("http://catalog:8080").status)'
+```
+
+A caller that you deploy names the service in `allow`:
+
+```toml
+[private_network]
+network = "retail"
+allow = ["catalog:8080"]
+```
+
 If the replicas [sleep](/docs/guides/let-idle-sandboxes-sleep#let-a-service-sleep) or the service [has none while idle](/docs/guides/autoscale-a-service#stop-it-when-nobody-uses-it), a call starts one and waits up to a minute for it.
 
 ## When a call doesn't work
@@ -124,7 +153,8 @@ If the replicas [sleep](/docs/guides/let-idle-sandboxes-sleep#let-a-service-slee
 capsid network inspect retail
 ```
 
-For each member, `connections` lists the services it may call.
+The output lists the members of the network, which are its sandboxes.
+For each one, `connections` has the services it may call.
 If a call isn't possible, `denial` says why:
 
 | Reason                  | What it means                                                                           |

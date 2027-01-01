@@ -1,21 +1,41 @@
 ---
 title: Crawl websites with many browsers at once
-description: Build an agent that reads websites with many headless browsers at once, each in a VM of its own, and writes one report.
+description: Build a Python agent that reads websites with many headless Chromium browsers at once, each in a VM of its own, and writes one report.
 ---
 
-In this guide, you build an agent that takes a list of websites, loads their pages in Chromium, and returns a report.
-Each page gets a VM with a browser, which is removed when the page has been read.
+In this guide, you build an agent in Python that takes a list of websites, loads their pages in Chromium, and returns a report.
+Each page gets a browser in a VM of its own, which is removed when the page has been read.
+Many pages load at the same time, and a page that breaks out of its browser is still shut in that VM.
+
+The VMs are sandboxes that Capsid runs on a Linux host of yours.
+You write two Python functions, and Capsid starts a sandbox for each call and passes back what the function returns.
 
 If your pages don't need a browser, [the web scraper](/docs/guides/scrape-web-pages) is simpler.
 If they need clicks, a sign-in, or a person who watches, [run one browser that stays](/docs/guides/run-a-browser-for-an-agent).
 
 ## Before you start
 
-- [The Python SDK](/docs/guides/deploy-python-functions#install-the-sdk), on a machine whose `capsid` command reaches the daemon.
-- A host with room for a few browsers.
+- A [host with Capsid](/docs/installation) that has KVM, or [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) and a daemon that runs as root.
+- The `capsid` command, there or [on your machine](/docs/guides/use-capsid-from-another-machine).
+- Room on the host for a few browsers.
   Each takes 1 vCPU and 1 GiB of memory, and those that don't fit wait.
+- Python 3.12 or newer on the machine with the `capsid` command.
 
-## Visit one page
+Make a directory, and install Capsid's library for Python in a virtual environment there:
+
+```sh
+mkdir web-swarm && cd web-swarm
+python3 -m venv venv
+. venv/bin/activate
+pip install capsidpy
+```
+
+The library runs the `capsid` command, so your program can do what the command can.
+
+## Write the browser and the agent
+
+A [function](/docs/concepts/functions) of Capsid is a Python function that runs in a sandbox.
+Save these two as `swarm.py`:
 
 ```python title="swarm.py"
 import re
@@ -60,24 +80,8 @@ def visit(url):
         "title": title.group(1).strip() if title else "",
         "links": sorted({url.rstrip("/") + link for link in links}),
     }
-```
 
-- `capsidpy.Image(...).run(...)` describes the image.
-  Capsid builds it in a sandbox when you deploy, and keeps it for the next time.
-- `egress="public"` lets the browser reach the internet.
-- `--dump-dom` prints the page as it is after its scripts have run.
-- `--no-sandbox` turns off Chromium's own sandbox, which doesn't work as root.
-  The VM takes its place: a page that breaks out of the browser is in a VM that Capsid removes.
-- Chromium can print an empty page on its first start, while it sets up its profile, so `render` tries twice.
-- `retries=2` runs a call that failed up to two more times, each in a new VM.
 
-## Add the agent
-
-The agent is a function too.
-It visits the front pages, then up to 5 pages that each of them links to.
-Add it to the end of the file:
-
-```python title="swarm.py"
 @app.function(memory_mib=256, timeout=1800)
 def research(sites):
     fronts = list(visit.map(sites))
@@ -90,6 +94,21 @@ def research(sites):
 if __name__ == "__main__":
     app.deploy()
 ```
+
+`visit` loads one page:
+
+- `capsidpy.Image(...).run(...)` describes the image.
+  Capsid builds it in a sandbox when you deploy, and keeps it for the next time.
+- `egress="public"` lets the browser reach the internet.
+- `--dump-dom` prints the page as it is after its scripts have run.
+- `--no-sandbox` turns off Chromium's own sandbox, which doesn't work as root.
+  The VM takes its place: a page that breaks out of the browser is in a VM that Capsid removes.
+- Chromium can print an empty page on its first start, while it sets up its profile, so `render` tries twice.
+- `retries=2` runs a call that failed up to two more times, each in a new VM.
+
+`research` is the agent.
+It visits the front pages, then up to 5 pages that each of them links to.
+`visit.map` calls `visit` for every address in the list at once, each in another sandbox, and returns the answers.
 
 `research` has no `egress`, so it can't reach the internet. It can only call `visit`.
 If you add a language model here and a page tricks it, all the model can do is visit more pages.
@@ -167,7 +186,8 @@ If a worker fails, its pages are visited again on another one after about 40 sec
 ```sh
 capsid function rm swarm-research
 capsid function rm swarm-visit
-rm swarm.py
+deactivate
+cd .. && rm -r web-swarm
 ```
 
 ## Next

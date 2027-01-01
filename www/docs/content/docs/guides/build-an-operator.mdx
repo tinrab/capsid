@@ -1,16 +1,44 @@
 ---
 title: Build a Kubernetes-style operator in JavaScript
-description: Declare a kind of your own, let a script start jobs for its objects, and let a tenant create objects without any other rights.
+description: Define a custom resource with a JSON Schema, and write a reconcile loop in JavaScript that starts jobs for each object, without a Kubernetes cluster.
 ---
 
-In this guide, a project declares a kind named `counter`, and a script starts two jobs for each `counter` object.
-A tenant in a project below creates objects with a token that can do nothing else.
+In Kubernetes, a custom resource describes something that you want, and an operator makes the cluster match it.
+Capsid has the same: you declare a [kind](/docs/concepts/kinds), somebody creates objects of it, and your code starts, changes, and removes what each object needs.
+So you can offer others something large, such as a database, as a file with three fields, and they need no right to start anything else.
+
+In this guide, the kind is named `counter`, and a script starts two jobs for each `counter` object.
+That's small enough to see each step: how the code finds out about an object, how it writes a status, and how it cleans up.
+Then a tenant creates objects with a token that can do nothing else.
+
+The code is a [script](/docs/concepts/scripts), JavaScript that Capsid runs when it's needed, so the operator has no server.
 
 ## Before you start
 
-You need a host whose API is on the network, as in [Let people in with tokens](/docs/guides/use-capsid-from-another-machine#let-people-in-with-tokens), because the tenant's token connects over it.
+You need a [host with Capsid](/docs/installation), or a cluster, and root on it.
+In a cluster, that's a controller.
 
-As root on the host, create a project for the platform and one below it for the tenant:
+## Open the API to the tenant
+
+By default, only root on the host can use Capsid, and the tenant's token connects over TLS.
+If you set up your hosts with [`capsid cluster up`](/docs/guides/set-up-a-cluster), or already use tokens from other machines, the API is open, and you can skip this step.
+Otherwise, run these on the host, with the address that clients use in `--api-listen`, and the host's private address in `--endpoint`:
+
+```sh
+systemctl cat capsid | grep ExecStart
+sudo capsid install --api-listen 203.0.113.10:7443
+sudo capsid cluster init --endpoint 10.0.0.10:7000
+```
+
+- `capsid install` replaces the daemon's flags, so add the other ones that the first command shows, except `--guest-assets` and `--seal-file`.
+- Open port 7443 in the host's firewall.
+- `--endpoint` is where other hosts would join this one later, and you can't change it without a [rebuild](/docs/reference/cli/clusters#capsid-cluster-rebuild).
+  A host without a private address can use `127.0.0.1:7000`, and then no other host can join.
+
+## Create the projects
+
+A [project](/docs/concepts/projects) is a space with its own sandboxes, names, and access, and it can have others below it.
+As root on the host, create one for the platform and one below it for the tenant:
 
 ```sh
 capsid project create arcade
@@ -19,8 +47,12 @@ capsid project create arcade/pixel
 
 ## Write the script
 
+The script gets an object, and starts two [jobs](/docs/concepts/jobs), programs that run until they're done.
 Each job prints the object's `count`.
 The script removes the first job itself when the object is removed, and leaves the second one to Capsid, so that you see both ways.
+
+The directory `counter` has two files.
+The first names the script, and says which sandboxes it may start:
 
 ```toml title="counter/script.toml"
 name = "counter"
@@ -34,6 +66,8 @@ images = ["docker.io/library/python:3.13-slim"]
 
 A job counts against `max` until it's removed, also after it has ended.
 With two jobs of 1 vCPU and 256 MiB for each object, this budget has room for ten objects.
+
+The second file has the handler, `reconcile`, which makes what exists match the object:
 
 ```js title="counter/index.js"
 export default {
@@ -79,6 +113,7 @@ export default {
 
 The handler gets the whole object each time, and creates only what doesn't exist yet.
 Running it twice for the same object therefore changes nothing.
+That matters, because Capsid calls it each time the object's spec changes, again every 10 minutes, and again after an error.
 
 - `ctx.finalize('counter')` holds the object's removal until the handler calls `ctx.release('counter')`.
   That gives it time to remove its job.
@@ -105,6 +140,8 @@ required = ["count"]
 properties.count = { type = "integer", minimum = 0 }
 ```
 
+The schema is JSON Schema, and Capsid refuses an object that doesn't match it before the script sees it.
+
 ```sh
 capsid --project arcade kind deploy counter.toml
 ```
@@ -121,7 +158,8 @@ capsid --project arcade/pixel token create pixel \
   --role counter-writer --on kind/counter --credentials pixel.json
 ```
 
-The tenant adds the credentials as a context:
+The file has the token and the address of the API.
+The tenant adds it as a context, a name that stands for both in later commands:
 
 ```sh
 capsid context add pixel --credentials pixel.json

@@ -7,18 +7,38 @@ In this guide, you run Playwright tests against a web app, and each test gets it
 The tests run at the same time and can't see each other's data.
 The browser of a failed test stays, so you can look at it and use it.
 
+The copies are sandboxes, which are small VMs that Capsid runs on a Linux host of yours.
+You start the app and the browser in one sandbox, sign in there, and save its memory and disk as a [checkpoint](/docs/concepts/checkpoints).
+Each test then starts from that checkpoint, so no test has to start the app, fill in data, or sign in.
+
 ## Before you start
 
-- The image of [the browser](/docs/guides/run-a-browser-for-an-agent#build-the-image), from `capsid browser build`.
-- 8 GiB of free memory on the host.
+- A [host with Capsid](/docs/installation) that has KVM, or [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) and a daemon that runs as root.
+- The `capsid` command, there or [on your machine](/docs/guides/use-capsid-from-another-machine).
+- 40 GiB of free disk on the host to build the browser's image, and 8 GiB of free memory.
 - Node 24 or newer.
 
+Make a directory, and install Playwright's test runner and Capsid's library:
+
 ```sh
+mkdir todo-tests && cd todo-tests
 npm init -y && npm pkg set type=module
 npm install -D @playwright/test @capsidjs/sdk
 ```
 
 The tests drive the browsers in the sandboxes, so you don't need `npx playwright install`.
+
+## Build the browser's image
+
+An [image](/docs/concepts/images) is the files that a sandbox starts with.
+This command builds one named `browser`, with Chromium from Debian, a screen, and Playwright:
+
+```sh
+capsid browser build
+```
+
+It takes about 5 minutes.
+If `capsid image ls` lists `browser` already, skip it, and build it again every few weeks to get a newer Chromium.
 
 ## Get an app to test
 
@@ -58,7 +78,7 @@ createServer(async (request, response) => {
 ## Start the app and sign in once
 
 The setup runs before the first test.
-It starts the app inside the browser's sandbox, signs in, and saves the sandbox as a [checkpoint](/docs/concepts/checkpoints):
+It starts a sandbox with the browser, runs the app in it too, signs in, and saves the sandbox as a checkpoint:
 
 ```ts title="setup.ts"
 import { readFile } from 'node:fs/promises';
@@ -217,10 +237,26 @@ capsid stop todo-a355aac3c97e-0 && capsid rm todo-a355aac3c97e-0
 ## Test your own app
 
 If your app is one program with its files, copy it into the sandbox as `setup.ts` does.
-If it needs packages or a database, install them into a sandbox of the image `browser` once, [save that as an image](/docs/guides/run-browser-use-as-a-job#make-the-image), and pass its name as `image` to `startBrowser`.
+
+If it needs packages or a database, install them once into a sandbox of the image `browser`, and save that as an image of its own.
+This does it for an app in the directory `app` that needs npm packages and PostgreSQL:
+
+```sh
+capsid run -d --name todo-build --egress public --memory-mib 2048 --writable-mib 4096 \
+  --entrypoint sleep browser -- infinity
+capsid cp app todo-build:/srv/app
+capsid exec todo-build -- sh -c '
+  apt-get update && apt-get install -y --no-install-recommends npm postgresql
+  cd /srv/app && npm ci
+'
+capsid commit todo-build browser-todo
+capsid stop todo-build && capsid rm todo-build
+```
+
+Pass `image: 'browser-todo'` to `startBrowser`.
 The setup then has to start your programs, fill in test data, and sign in.
 
-An app that runs in other sandboxes can be on a [private network](/docs/guides/connect-services).
+An app that runs in other sandboxes can be on a [private network](/docs/guides/connect-services), where sandboxes call each other by name and nobody else can.
 Let the browser call it there, here a service `todo` on the network `staging`:
 
 ```ts
@@ -235,8 +271,22 @@ Copies of this browser all call the same app, so its data is shared between the 
 
 ## Run the tests in CI
 
-The machine that runs the tests needs Node and an account on your cluster.
-Create a [token](/docs/concepts/access) in a project for tests, and name its credentials file in `CAPSID_CREDENTIALS`.
+The machine that runs the tests needs Node, and a way to sign in to Capsid.
+Make a [project](/docs/concepts/projects) for the tests, which is a space with its own sandboxes and images, and a [token](/docs/concepts/access) that acts only there:
+
+```sh
+capsid project create ci-tests
+capsid --project ci-tests browser build
+capsid --project ci-tests token create playwright --role member --ttl 90d \
+  --credentials playwright.json
+```
+
+The token works over the network, so the host needs [an address for its API](/docs/guides/use-capsid-from-another-machine) first.
+Store `playwright.json` as a secret of your CI, and let the tests read it there:
+
+```sh
+CAPSID_CREDENTIALS=playwright.json npx playwright test
+```
 
 Names are unique in a project.
 If two runs can overlap, give each its own project, or `todo-setup` and the copies of the second run collide with the first.
@@ -244,13 +294,15 @@ A run that is killed leaves its browsers behind, which `capsid ps` lists.
 
 ## Clean up
 
-```sh
-rm -r server.mjs setup.ts browser.ts todo.spec.ts playwright.config.ts test-results \
-  package.json package-lock.json node_modules
-```
-
 The tests removed the checkpoint and the sandboxes of the tests that passed.
 Each run keeps the browsers of tests that failed: find them with `capsid ps`, and remove each with `capsid rm --force NAME`.
+
+```sh
+capsid image rm browser --yes
+cd .. && rm -r todo-tests
+```
+
+Keep the image if you want to start other browsers.
 
 ## Next
 

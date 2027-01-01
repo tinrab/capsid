@@ -1,20 +1,29 @@
 ---
 title: Autoscale workers by the length of a queue
-description: Report the length of a queue to Capsid, so that it starts workers for what waits and stops them when they're idle.
+description: Start worker VMs for the tasks that wait in a queue, and stop each one only when it's idle, with a small Python program that reports the queue.
 ---
 
-In this guide, a program on the host hands files to workers in sandboxes.
-It reports how many files wait, and Capsid starts up to three workers for them.
+In this guide, files wait in a queue on your own Linux host, and up to three workers convert them, each in a small VM.
+A Python program hands out the files and tells Capsid how many wait, and Capsid starts as many workers as they need.
 When the queue is empty, Capsid stops the workers one at a time, each only after your program confirmed that it's idle.
+That way, scaling down never cuts a task off, and an empty queue uses no memory.
 
 Use this when clients don't connect to the workers, so that Capsid has no connections or requests to count.
 If your work is a set of Python calls, a [function](/docs/guides/deploy-python-functions) has a queue and scales without any of this.
 
 ## Before you start
 
-You need Python 3 on the host.
+You need a Linux host with [Capsid](/docs/installation) and Python 3.
+Run the commands there in a root shell, which `sudo -i` opens, and in one directory, where the queue will be.
+
+If the host has no KVM, as is the case for many rented VMs, add the line `runtime = "gvisor"` below `kind` in the manifest.
+It then runs in [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) instead of a VM.
 
 ## Deploy the workers
+
+A **manifest** is a file that describes a program for Capsid.
+This one describes a [service](/docs/concepts/workloads#services), a program that Capsid keeps running in a number of identical VMs, its **replicas**.
+Here, each replica is a worker:
 
 ```toml title="converters.toml"
 name = "converters"
@@ -48,7 +57,13 @@ idle_timeout_ms = 60000
 capsid deploy converters.toml
 ```
 
+Nothing starts yet, because `replicas` is 0 and no task waits.
+
 A worker here only waits for commands, which the program on the host runs in it with `capsid exec`.
+For real work, put the image with your converter in `image`; the command that converts a file is in the program below.
+`[readiness]` tells Capsid when a worker can take work, here once `/tmp/ready` exists.
+
+The fields of `[autoscale.source]` say how the queue turns into workers:
 
 - `capacity_per_replica` is how many tasks one worker has at a time.
   Capsid adds the waiting and the running tasks, and divides them by this number to get the number of replicas.
@@ -60,6 +75,10 @@ A worker here only waits for commands, which the program on the host runs in it 
 ## Write the program that reports
 
 The program does three things each second: it hands files to idle workers, it sends a report, and it answers when Capsid wants to stop a worker.
+The files that wait are in the directory `queue`, and the converted ones go to `done`.
+
+Capsid calls the VM that runs a replica its [instance](/docs/concepts/instances), and each start of it an **attempt**.
+The program names both when it talks about a worker, so that nothing meant for a worker reaches its successor after a restart.
 
 ```python title="dispatch.py"
 import json
@@ -70,7 +89,7 @@ from pathlib import Path
 
 SERVICE = "converters"
 QUEUE, DONE = Path("queue"), Path("done")
-CONVERT = ["sh", "-c", "sleep 10; tr a-z A-Z"]
+CONVERT = ["sh", "-c", "sleep 10; tr a-z A-Z"]  # reads a file, writes the converted one
 
 running = {}  # the instance, with its file and the `capsid exec` that converts it
 
@@ -192,7 +211,11 @@ while True:
     time.sleep(1)
 ```
 
-`capsid workload autoscale queue` has a command for each kind of message, and both take JSON from a file, or from standard input with `-`:
+`CONVERT` is the command that runs in a worker for each file.
+It waits for 10 seconds, as a stand-in for real work, and puts the text in capitals.
+
+Capsid calls a service and everything else that it deploys from a manifest a **workload**, so the commands for its queue are under `capsid workload autoscale queue`.
+There is one for each kind of message, and both take JSON from a file, or from standard input with `-`:
 
 - **`control` registers the program as the reporter.**
   The answer has its `authority`, which every report repeats.
@@ -255,6 +278,8 @@ In the second output, `status` under `autoscale` has the measured load and `prog
   If `capsid exec` fails, because the worker or its host is gone, the program hands the file to another worker.
   It also starts over with unfinished files after its own restart.
   Make the work safe to repeat.
+- Write a new file under another name or in another directory first, and move it into `queue` when it's complete.
+  Otherwise, the program can hand out half of it.
 - Run one copy of the program, as a systemd service on the host, or on another machine with a [context](/docs/guides/use-capsid-from-another-machine).
   While it's down, nothing starts or stops.
 - With a queue server such as Redis, the workers can take tasks themselves.

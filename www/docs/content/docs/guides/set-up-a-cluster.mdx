@@ -1,16 +1,20 @@
 ---
 title: Set up a cluster from one file
-description: Describe your hosts in cluster.toml, and let capsid cluster up install, join, change, upgrade, and remove them over your own SSH.
+description: Turn several Linux servers into one cluster for VMs and containers over SSH, from a cluster.toml file, then add hosts, upgrade, and remove them.
 ---
 
-In this guide, you set up a controller and a worker from one file, then add hosts, put the API behind a name, and upgrade the cluster.
-`capsid cluster up` checks what each host has, and does only what's missing.
+Capsid runs container images in [sandboxes](/docs/concepts), which are VMs or containers, and a **cluster** is several hosts that it uses as one.
+You start something, and Capsid picks a host with room for it.
+
+In this guide, you describe two Linux servers in a file, and `capsid cluster up` installs Capsid on both over SSH and joins them.
+Then you add hosts, put the API behind a name, and upgrade the cluster, each time by changing the file and running the same command.
+It checks what each host has, and does only what's missing.
 
 A **controller** decides what runs where, and a **worker** runs the sandboxes, as [Clusters](/docs/concepts/clusters) explains.
 
 ## Before you start
 
-- You need hosts that meet the [requirements](/docs/installation#requirements).
+- You need hosts that meet the [requirements](/docs/installation#requirements): x86-64 Linux 6.1 or later with systemd, and KVM for VMs.
   They don't need Capsid yet.
 - You need `ssh` from your machine to each host with a key, as root or as a user whose `sudo` asks for no password.
 - You need the archive `capsid-VERSION-x86_64-linux.tar.gz` of a [release](/docs/installation#download-a-release) on your machine, and [the `capsid` command](/docs/installation#install-only-the-command) of the same release.
@@ -25,6 +29,7 @@ A **controller** decides what runs where, and a **worker** runs the sandboxes, a
 | 443  | Edges       | Anyone who may use your routes                                     |
 
 A controller's host is also a worker.
+An edge is a host that accepts requests for websites, which [a later step](#put-the-api-at-an-edge) adds.
 
 ## Write the file
 
@@ -49,7 +54,9 @@ labels = { zone = "a" }
   It takes what the `ssh` command takes, also a name from your `~/.ssh/config`.
 - `address` is where the other hosts reach it.
   It must be private: in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, or fc00::/7.
+  Hosts that only share the internet need a VPN with such addresses, for example WireGuard.
   Tailscale's addresses, in 100.64.0.0/10, are refused.
+- `labels` are words of your own about a host, by which you can choose where something runs.
 
 [cluster.toml](/docs/reference/cluster-file) has every field, such as `ssh_listen` for the SSH gateway.
 
@@ -80,7 +87,8 @@ It says what it does on each host, prints the same table, and ends with:
 cluster prod is up; the context prod is active
 ```
 
-You have a [context](/docs/guides/use-capsid-from-another-machine) named `prod`, and it's the active one:
+A [context](/docs/guides/use-capsid-from-another-machine) is the name of a daemon or a cluster that `capsid` on your machine works with.
+You have one named `prod`, and it's the active one:
 
 ```sh
 capsid cluster nodes
@@ -129,8 +137,9 @@ If you only delete a host's entry, it stays in the cluster, and `cluster up` pri
 
 ## Put the API at an edge
 
-An [edge](/docs/reference/edge) serves routes on port 443.
-With one, you reach the API under a name with a public certificate, and nobody needs the controllers' addresses:
+An [edge](/docs/reference/edge) is a host that accepts HTTPS requests on port 443 and passes each on by its host name, for your websites and for the API.
+With one, you reach the API under a name with a public certificate, and nobody needs the controllers' addresses.
+Add two tables, and `edge = true` to a host:
 
 ```toml
 [api]

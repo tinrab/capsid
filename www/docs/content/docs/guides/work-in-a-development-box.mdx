@@ -1,31 +1,116 @@
 ---
 title: Develop in a remote sandbox with a database
-description: Edit and test code in a sandbox that stays between commands, give it a database, and let an agent work in an instance of its own.
+description: Edit code on your machine, test it in a remote sandbox next to a PostgreSQL database, and give a coding agent a sandbox of its own.
 ---
 
-Each `capsid dev run` starts clean.
-To edit and test in a loop, use a **box**, a sandbox of your own that stays.
-In this guide, you start one, give it a database, and then start a second one for an agent.
+In this guide, you edit code on your machine, and run and test it in a sandbox on a remote host, next to a PostgreSQL database.
+The sandbox is a small VM that Capsid runs on a Linux host of yours.
+It stays between commands, so installed files and build caches do too, and each command first sends what you changed.
+At the end, an AI agent gets a second sandbox with a database of its own, and you take over its changes as a patch.
+
+The sandbox that stays is your **box**.
+A file in the repository, `capsid.toml`, describes it and the database, so everyone who works on the code gets the same.
 
 ## Before you start
 
-- The `bookshop` repository from [Set up a remote development environment for a repository](/docs/guides/set-up-a-development-environment).
-- 6 vCPUs, 7 GiB of memory, and 20 GiB of disk free on the host, for the box, the database, and the agent's box.
+- A [host with Capsid](/docs/installation) that has KVM, or [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) and a daemon that runs as root.
+- The `capsid` command on the machine where you edit the code: the host itself, or [your own machine](/docs/guides/use-capsid-from-another-machine).
+- 6 vCPUs, 7 GiB of memory, and 20 GiB of disk free on the host, for the box, the database, and the agent's box and database.
+- `git` on your machine.
+- No box from another repository, because you have one place for them.
+  `capsid dev ls` lists what you have, and `capsid dev down --purge --yes` removes yours with all its data.
+
+## Make a small repository
+
+To use a repository that you have, continue with [Describe the environment](#describe-the-environment).
+This one is a guestbook in Node.js, with one function, a test, and the PostgreSQL library `pg` for later:
+
+```sh
+mkdir guestbook
+cd guestbook
+git init
+```
+
+```json title="package.json"
+{
+  "name": "guestbook",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": { "pg": "8.16.3" }
+}
+```
+
+```js title="entry.js"
+export function entry(author, message) {
+  return `${author.trim()}: ${message.trim()}`;
+}
+```
+
+```js title="entry.test.js"
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { entry } from './entry.js';
+
+test('writes an entry', () => {
+  assert.equal(entry('Ana ', 'Hello'), 'Ana: Hello');
+});
+```
+
+```txt title=".gitignore"
+node_modules/
+```
+
+## Describe the environment
+
+Put this file at the root of the repository:
+
+```toml title="capsid.toml"
+[environment]
+name = "guestbook"
+image = "docker.io/library/node:24-bookworm"
+vcpus = 2
+memory_mib = 2048
+writable_mib = 4096
+
+[[environment.steps]]
+run = "npm install && mv node_modules /node_modules"
+inputs = ["package.json"]
+writable_mib = 4096
+```
+
+`image` is a container image from Docker Hub, with Node.js and `git`.
+The **step** installs the dependencies once, and Capsid keeps the result for every box.
+The code is in `/work` there, so the step moves the packages to `/node_modules`, where Node looks for them too.
+
+Pin the image by its digest, so that it's the same for everyone:
+
+```sh
+capsid dev lock
+```
+
+This writes `capsid.lock`, which you commit with `capsid.toml`.
 
 ## Start the box
 
-A box belongs to your instance, and keeps `/work` between commands:
+Start it, and run the test in it:
 
 ```sh
 capsid dev up
 capsid dev exec -- npm test
 ```
 
-`capsid dev up` prints the instance's path, such as `default/dev-ana`.
+The first `capsid dev up` takes a few minutes, because it pulls the image and runs the step.
+It makes your **instance**, a [project](/docs/concepts/projects) of your own for the box and its services, and prints its path, such as `default/dev-ana`.
+
 `capsid dev exec` first sends what you changed or deleted since the last time, then runs the command in the box.
+Change `'Ana: Hello'` in `entry.test.js`, for example, and run the second command again: the test fails.
+Then change it back.
 
 For a file that you changed in both places, your machine's version wins.
-Paths that the snapshot leaves out, such as `dist/`, stay in the box as they are.
+Paths that `.gitignore` names aren't sent, and what the box has there stays as it is.
 
 - `capsid dev shell` opens a shell in the box.
 - `capsid dev sync --watch` sends every change as you save it.
@@ -33,9 +118,23 @@ Paths that the snapshot leaves out, such as `dist/`, stay in the box as they are
 
 ## Add a database
 
-Services that the code talks to go in `capsid.toml`, each as a [service manifest](/docs/reference/manifest) without `name` and `kind`:
+Services that the code talks to go in `capsid.toml` too.
+Each runs in a sandbox of its own, and has the fields of a [service manifest](/docs/reference/manifest) without `name` and `kind`.
+With PostgreSQL as `db`, the whole file is:
 
-```toml
+```toml title="capsid.toml"
+[environment]
+name = "guestbook"
+image = "docker.io/library/node:24-bookworm"
+vcpus = 2
+memory_mib = 2048
+writable_mib = 4096
+
+[[environment.steps]]
+run = "npm install && mv node_modules /node_modules"
+inputs = ["package.json"]
+writable_mib = 4096
+
 [services.db]
 image = "docker.io/library/postgres:17"
 exposed_ports = [5432]
@@ -54,6 +153,7 @@ kind = "tcp"
 port = 5432
 ```
 
+`exposed_ports` is the port that the box can reach, and `readiness` says when the database has started.
 In the database's sandbox, every connection arrives from `127.0.0.1`, and this image asks for no password there.
 `POSTGRES_INITDB_ARGS` makes PostgreSQL ask for one.
 
@@ -64,14 +164,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import pg from 'pg';
 
-test('reaches the database', async () => {
+test('stores an entry', async () => {
   const client = new pg.Client({ host: 'db', user: 'postgres', password: 'dev' });
   await client.connect();
-  const { rows } = await client.query('SELECT 1 + 1 AS two');
+  await client.query('CREATE TABLE IF NOT EXISTS entries (author text)');
+  await client.query('INSERT INTO entries VALUES ($1)', ['Ana']);
+  const { rows } = await client.query('SELECT author FROM entries LIMIT 1');
   await client.end();
-  assert.equal(rows[0].two, 2);
+  assert.equal(rows[0].author, 'Ana');
 });
 ```
+
+Start the database, and run both tests:
 
 ```sh
 capsid dev up
@@ -81,7 +185,9 @@ capsid dev exec -- npm test
 `capsid dev up` starts what's new or changed, and keeps `/work`.
 
 The box and the service share a private network, on which the service's name is its host name.
-Commands of `capsid dev run` aren't on it.
+
+The database keeps its data until you remove it with `capsid dev down`.
+To keep it longer, give the service a [volume](/docs/concepts/storage#volumes), a disk that outlives the sandbox.
 
 <Callout type="warn">
 
@@ -102,12 +208,13 @@ A box with a GPU can't sleep.
 
 ## Give an agent its own instance
 
-Name another instance, and an agent can work in it without touching yours.
+An agent that changes files and runs commands in your box would get in your way.
+Name another instance, and the agent has its own code and its own database there.
 Here, a shell command stands in for the agent:
 
 ```sh
 capsid dev up agent-1
-capsid dev exec --instance agent-1 -- sh -c 'echo "// Prices are in cents." >> price.js'
+capsid dev exec --instance agent-1 -- sh -c 'echo "// The author comes first." >> entry.js'
 capsid dev diff --instance agent-1 > agent-1.patch
 git apply agent-1.patch
 rm agent-1.patch
@@ -115,6 +222,9 @@ rm agent-1.patch
 
 `capsid dev diff` prints what changed in the box since the last push, new files included.
 It needs `git` in the box, which this image has.
+`git apply` then makes the same changes in your tree.
+
+A real agent, such as a coding agent on your machine, edits files in its own clone of the repository and runs `capsid dev exec --instance agent-1 -- npm test` there.
 
 ## Clean up
 
@@ -129,8 +239,11 @@ capsid dev down --instance agent-1 --purge --yes
 capsid dev down --purge --yes
 ```
 
-[The next guide](/docs/guides/share-a-development-environment) uses the `bookshop` directory again.
-If you don't need it, delete it.
+Then delete the directory:
+
+```sh
+cd .. && rm -rf guestbook
+```
 
 ## Next
 

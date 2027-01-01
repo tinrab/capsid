@@ -1,26 +1,89 @@
 ---
 title: Share a development environment with a team
-description: Run a service once for the whole team, start boxes with the build done, open a box in a browser, and copy an instance, with capsid dev.
+description: Give a team one remote development environment, with shared services and secrets, builds made ahead of time, and a URL for each server.
 ---
 
-In this guide, a team's project gets a service, a secret, and a prebuilt box that the instances of its members use.
-Then you open a server in your box in a browser, and copy your instance to try two ideas at once.
+In this guide, a team gets one development environment for a repository.
+Each member works in a sandbox of their own on a remote host, a small VM that Capsid runs, with a database beside it.
+What is the same for everyone is made once: a service that all of them call, a secret, and a box that has the build done before anyone starts it.
+
+At the end, you open a server that runs in your sandbox in a browser, and copy your sandbox with its database to try two ideas at once.
+
+This guide uses three words for the parts.
+Your sandbox is your **box**.
+It belongs to your **instance**, a [project](/docs/concepts/projects) of your own with the box and its services.
+The instances of all members are below the **team's project**, which has what they share.
 
 ## Before you start
 
-- The `bookshop` repository from [Develop in a remote sandbox with a database](/docs/guides/work-in-a-development-box), with its database.
-  That guide's clean-up removed the instance, which this one needs: an instance that exists can't get new shared services.
-- The roles `member`, for what the team shares, and `developer`, for your instance, on the team's project.
-  `admin` covers both.
+- A [host with Capsid](/docs/installation) that has KVM, or [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) and a daemon that runs as root.
+- The `capsid` command on the machine where you edit the code: the host itself, or [your own machine](/docs/guides/use-capsid-from-another-machine).
+- 9 vCPUs, 9 GiB of memory, and 40 GiB of disk free on the host, for an instance and two copies of it.
+- `git` on your machine.
+- The [roles](/docs/concepts/access#roles) `member`, for what the team shares, and `developer`, for your instance, on the team's project.
+  `admin` covers both, and root on the host has every right.
   In these commands, the team's project is the current one, such as `default` in a root shell on the host.
   For another one, add `--project TEAM` to each command.
-- 9 vCPUs, 9 GiB of memory, and 40 GiB of disk free, for an instance and two copies of it.
-- For [Open a server in a browser](#open-a-server-in-a-browser), an edge.
-  On one host, [add the flag](/docs/guides/change-the-daemons-flags) `--edge 127.0.0.1:8000`.
+- No instance of yours below that project, because one that exists can't get new shared services.
+  `capsid dev ls` lists them, and `capsid dev down --purge --yes` removes yours with all its data.
+
+## Make the repository
+
+This one is a small toy shop in Node.js, with a function, a build, and a test:
+
+```sh
+mkdir toyshop
+cd toyshop
+git init
+```
+
+```json title="package.json"
+{
+  "name": "toyshop",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "mkdir -p dist && cp price.js dist/",
+    "test": "node --test"
+  },
+  "dependencies": { "pg": "8.16.3" }
+}
+```
+
+```js title="price.js"
+export function price(cents) {
+  return `$${(cents / 100).toFixed(2)}`;
+}
+```
+
+```js title="shop.test.js"
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import pg from 'pg';
+import { price } from './price.js';
+
+test('writes a price', () => {
+  assert.equal(price(1999), '$19.99');
+});
+
+test('reaches the database', async () => {
+  const client = new pg.Client({ host: 'db', user: 'postgres', password: 'dev' });
+  await client.connect();
+  const { rows } = await client.query('SELECT 1 + 1 AS two');
+  await client.end();
+  assert.equal(rows[0].two, 2);
+});
+```
+
+```txt title=".gitignore"
+node_modules/
+dist/
+```
 
 ## Share a service and a secret
 
 A service that everybody only reads can run once, in the team's project.
+A [service](/docs/concepts/workloads#services) is a program that Capsid keeps running, described in a file.
 Here, nginx stands in for a server of product pictures:
 
 ```toml title="pictures.toml"
@@ -43,6 +106,9 @@ port = 80
 path = "/"
 ```
 
+`[private_network]` makes it reachable under the name `pictures` on a [private network](/docs/concepts/networking#between-sandboxes), where sandboxes call each other and nobody else can.
+Create the network with the services that it will have, deploy the file, and share the service:
+
 ```sh
 capsid network create shared --service pictures:80
 capsid deploy pictures.toml
@@ -51,7 +117,8 @@ capsid network share shared --service pictures --with subtree
 
 `--with subtree` lets every project below the team's import the service.
 
-Share a secret the same way, such as a key for a test account:
+A [secret](/docs/concepts/secrets-and-identity) is a value that Capsid keeps encrypted.
+Share one the same way, such as a key for a test account:
 
 ```sh
 printf 'test-key-123' | capsid secret put shipping-key
@@ -60,32 +127,70 @@ capsid secret share shipping-key --with subtree
 
 Anyone who can run code in a project below can read the secret.
 
-## Use the service and the secret in the environment
+## Describe the environment
 
-Add the secret to `[environment]` in `capsid.toml`, as the value of a variable:
+Put this file at the root of the repository:
 
-```toml
+```toml title="capsid.toml"
+[environment]
+name = "toyshop"
+image = "docker.io/library/node:24-bookworm"
+vcpus = 2
+memory_mib = 2048
+writable_mib = 4096
 secrets = { SHIPPING_KEY = "shipping-key" }
-```
 
-Add a `[dev]` table with the service, as `NETWORK/SERVICE`:
+[[environment.steps]]
+run = "npm install && mv node_modules /node_modules"
+inputs = ["package.json"]
+writable_mib = 4096
 
-```toml
+[services.db]
+image = "docker.io/library/postgres:17"
+exposed_ports = [5432]
+
+[services.db.environment]
+POSTGRES_PASSWORD = "dev"
+POSTGRES_INITDB_ARGS = "--auth-host=scram-sha-256"
+
+[services.db.resources]
+vcpus = 1
+memory_mib = 512
+writable_mib = 1024
+
+[services.db.readiness]
+kind = "tcp"
+port = 5432
+
 [dev]
 import = ["shared/pictures"]
 prebuild = ["npm run build"]
 forward = [3000]
 ```
 
-The next two sections use `prebuild` and `forward`.
+Everything in `[environment]` is for the box: its image from Docker Hub, its size, and a variable with the secret.
+The step installs the dependencies once for the whole team, in `/node_modules`, because your code covers `/work`.
+`[services.db]` gives each instance a PostgreSQL of its own.
+`import` names the shared service, as `NETWORK/SERVICE`.
+The next sections use `prebuild` and `forward`.
 
-An instance takes a secret of that name from its own project if it has one, and otherwise from the nearest project above that shares one.
+Pin the image by its digest:
+
+```sh
+capsid dev lock
+```
+
+This writes `capsid.lock`.
+Commit it with the other files, so that the whole team gets the same environment.
+
+An instance takes `shipping-key` from its own project if that has a secret of this name, and otherwise from the nearest project above that shares one.
 It imports the service from the nearest project above that shares it on a network called `shared`.
 A build step doesn't get these variables.
 It can have `secrets` of its own, but what it writes to disk is in the image that everyone shares.
 
 ## Prepare boxes ahead of time
 
+A new member shouldn't have to wait for a build that somebody did already.
 `capsid dev prebuild` starts a box in the team's project, runs the commands in `prebuild`, saves the box with its memory, and removes it:
 
 ```sh
@@ -128,6 +233,20 @@ To avoid that, run `capsid dev prebuild --rm` before you edit the file, or find 
 
 ## Open a server in a browser
 
+A browser reaches the box through an **edge**, a host that accepts HTTP requests and passes them on by host name.
+To try it on one host, make it an edge that listens only there:
+
+```sh
+sudo capsid install --edge 127.0.0.1:8000
+```
+
+`capsid install` replaces the daemon's flags, so [pass the ones it had](/docs/guides/change-the-daemons-flags) too.
+If your browser runs on another machine than Capsid, forward the port, and leave this running:
+
+```sh
+ssh -N -L 8000:127.0.0.1:8000 operator@server.example
+```
+
 Add a server to the repository:
 
 ```js title="server.js"
@@ -143,13 +262,14 @@ Start it in the box, and leave it running:
 capsid dev exec -- node server.js
 ```
 
-In a second terminal in the same directory, open it:
+In a second terminal in the same directory, let the instance make its URLs, now that there is an edge, and open the first one:
 
 ```sh
+capsid dev up
 capsid dev open
 ```
 
-`capsid dev up` made a URL for each port in `forward`, and printed them below the instance's path:
+`capsid dev up` makes a URL for each port in `forward`, and prints them below the instance's path:
 
 ```txt
 default/dev-ana
@@ -171,7 +291,10 @@ A request wakes a box that sleeps.
 
 ### Use a domain
 
-- The project's domain replaces `localhost`: `https://box-3000.dev-ana.acme.example`.
+For a team, the edge listens on a public address, and its URLs are below a domain of yours.
+Point `*.acme.example` at the edge, and see [Serve a web service over HTTPS](/docs/guides/serve-routes-over-https) for its flags and certificates.
+
+- The project's domain, which `capsid project set TEAM --domain acme.example` sets, replaces `localhost`: `https://box-3000.dev-ana.acme.example`.
 - Dev servers often refuse host names that they don't know.
   In Vite, add `server: { allowedHosts: ['.acme.example'] }` to the configuration.
 - A wildcard certificate covers one level: `*.acme.example` fits `chat.acme.example`, and not this URL.
@@ -205,11 +328,19 @@ Removing your instance removes its copies too, and has to come before the shared
 ```sh
 capsid dev down --purge --yes
 capsid dev prebuild --rm
-capsid dataset rm dev-src-bookshop --yes
+capsid dataset rm dev-src-toyshop --yes
 capsid workload rm pictures
 capsid network rm shared
 capsid secret rm shipping-key
 ```
+
+Then delete the directory:
+
+```sh
+cd .. && rm -rf toyshop
+```
+
+To turn the edge off, run `sudo capsid install` again without `--edge`.
 
 Boxes that started from a prebuild keep running without it.
 `capsid image prune` in the team's project removes the steps of the environment's image, and every image of the project that nothing uses.

@@ -158,7 +158,7 @@ It starts in an empty directory and ends with the result, and a reader needs no 
 1. The result, in one or two sentences.
 2. **Before you start**: what the steps need.
    Name the runtime, the number of hosts, tools, images, secrets, the role, and an edge or a network API.
-   Leave out what every guide needs, a running daemon.
+   Start with the host that runs Capsid, and link the installation, since many readers come from a search engine and have neither.
 3. The steps, each under a heading that says what the reader does.
    Each has a command or a file, the output to expect, and what to look at in it.
 4. **Clean up**: commands that remove everything the guide made, in an order that works.
@@ -248,7 +248,7 @@ A program that the suites test is in `examples/`, and a page shows it from there
 
 ```mdx
 <include cwd lang="python" meta='title="sql.py"'>
-    ../../examples/databases/sqlite/sql.py
+    ../../examples/databases/sql.py
 </include>
 ```
 
@@ -289,14 +289,21 @@ A guide in the shape above:
 
 ````mdx
 ---
-title: Schedule a cron job
-description: Run an image on a cron schedule, with a time limit and retries.
+title: Schedule cron jobs
+description: Run a Docker image on a cron schedule on your own server, with a time limit and retries.
 ---
 
-In this guide, you run a command every night at three.
-Each run starts the same sandbox again, has ten minutes, and is tried again if it fails.
+In this guide, a command from a Docker image runs on your own Linux host every night at three, in a small VM.
+It may take ten minutes, and runs again if it fails.
+
+## Before you start
+
+You need a Linux host with [Capsid](/docs/installation).
+Run the commands there in a root shell, which `sudo -i` opens.
 
 ## Write the job
+
+A [job](/docs/concepts/jobs) is a program that runs until it's done, and a file describes it:
 
 ```toml title="nightly.toml"
 name = "nightly"
@@ -335,8 +342,6 @@ capsid workload rm nightly
 - [Run a batch of jobs in parallel](/docs/guides/run-a-batch-of-jobs)
 - [`[job]` in the manifest](/docs/reference/manifest#jobs)
 ````
-
-It has no **Before you start**, because it needs nothing but a daemon.
 
 A concept starts like this:
 

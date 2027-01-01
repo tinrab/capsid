@@ -3,11 +3,15 @@ title: Connect to a sandbox over SSH
 description: Open a shell, run a command, copy files, or forward a port in a sandbox with ssh, scp, and sftp, using a certificate from the project's SSH authority.
 ---
 
-A controller can serve SSH for its sandboxes.
-`ssh annex@acme` then opens a shell in the sandbox `annex`, `scp` and `sftp` copy files, and `ssh -L` reaches a port on the sandbox's loopback.
+In this guide, you let a colleague into a sandbox with plain `ssh`, with nothing else installed on their machine.
+`ssh annex@acme` opens a shell in the sandbox `annex`, `scp` and `sftp` copy files, and `ssh -L` reaches a port in the sandbox.
 
-The sandbox runs no `sshd`: the **SSH gateway** of the controller does the work.
-People sign in with a certificate from their project's [SSH authority](/docs/reference/ca#ssh), and need no Capsid token and no `capsid` command.
+A **sandbox** is an isolated place where a program runs, in [Capsid](/docs) a small VM that starts from a Docker image.
+It runs no `sshd` and needs no open port.
+Instead, the host accepts the SSH connection in a part of Capsid called the **SSH gateway**, and starts the shell in the sandbox.
+
+People prove who they are with an SSH certificate: their own public key, signed by an authority of yours, for a few hours.
+So you never copy keys into sandboxes, and a certificate that leaked opens no new connection once it has expired.
 
 If your people [sign in through an identity provider](/docs/guides/sign-in-with-your-identity-provider#ssh-as-yourself), `capsid ssh setup` gives them a certificate for their session instead.
 
@@ -15,13 +19,16 @@ If your people [sign in through an identity provider](/docs/guides/sign-in-with-
 
 You need:
 
-- root on a [host with Capsid](/docs/installation), or on each controller of a [cluster](/docs/guides/set-up-a-cluster);
-- a DNS name for the controllers, here `ssh.acme.example`; without one, use the host's address everywhere instead;
+- root on a [host with Capsid](/docs/installation).
+  If you have a [cluster](/docs/guides/set-up-a-cluster) of several hosts, you need root on each **controller**, the hosts that decide what runs where;
+- a DNS name for the host, or for all controllers, here `ssh.acme.example`; without one, use the host's address everywhere instead;
 - OpenSSH and a key pair, such as `~/.ssh/id_ed25519`, on the machine you connect from.
+
+Run the `capsid` commands on the host in a root shell, and those with `ssh`, `scp`, and `sftp` on the machine you connect from.
 
 ## Start the gateway
 
-On each controller, run `capsid install` again with `--ssh-listen` and [the flags the daemon already has](/docs/guides/change-the-daemons-flags):
+On the host, or on each controller, run `capsid install` again with `--ssh-listen` and [the flags the daemon already has](/docs/guides/change-the-daemons-flags):
 
 ```sh
 sudo capsid install --ssh-listen 0.0.0.0:2222
@@ -41,11 +48,14 @@ capsid fs mkdir annex /work
 
 ## Make a certificate
 
-An SSH authority belongs to a project, and certifies the **principals** that you list, usually one for each person:
+An SSH authority signs the keys of people, and the gateway lets in whoever has a valid signature.
+The names that it may put into a certificate are its **principals**, usually one for each person:
 
 ```sh
 capsid ca create crew --kind ssh --principal alice --principal bob
 ```
+
+The authority belongs to your [project](/docs/concepts/projects), a space with its own sandboxes, and its certificates work only there.
 
 Copy Alice's public key to the host, and sign it:
 
@@ -58,7 +68,8 @@ It's valid for 8 hours, or for as long as `--lifetime` says, up to a day.
 
 ## Let the principal in
 
-A principal holds roles as a token does, under the name `ssh/AUTHORITY/PRINCIPAL`:
+The certificate says who Alice is, and not what she may do.
+For that, give her principal a [role](/docs/concepts/access#roles), under the name `ssh/AUTHORITY/PRINCIPAL`:
 
 ```sh
 capsid access grant member --on instance/annex --to ssh/crew/alice
@@ -69,7 +80,8 @@ Without `--on`, the grant is for every sandbox of the project.
 
 ## Set up the client
 
-Print the gateway's host key for the name that clients connect to:
+The first time that `ssh` connects to a server, it asks whether you trust the server's key.
+To answer that ahead of time, print the gateway's host key for the name that clients connect to:
 
 ```sh
 capsid cluster ssh-host-key --host ssh.acme.example --port 2222
@@ -79,7 +91,8 @@ capsid cluster ssh-host-key --host ssh.acme.example --port 2222
 [ssh.acme.example]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI...
 ```
 
-Alice adds this line to `~/.ssh/known_hosts`, and an entry to `~/.ssh/config`:
+Alice adds this line to `~/.ssh/known_hosts`.
+An entry in `~/.ssh/config` makes `acme` a short name for the gateway:
 
 ```txt title="~/.ssh/config"
 Host acme
@@ -126,7 +139,8 @@ You can't change a file's owner, or make symlinks and hard links.
 
 ## Forward a port
 
-Start a web server in the sandbox, and reach it on your machine:
+A program that listens only inside the sandbox, such as a development server, can appear on a port of your own machine.
+Start a web server in the sandbox, and connect port 8080 to it:
 
 ```sh
 ssh annex@acme 'cd /work && nohup python3 -m http.server 8080 > /dev/null 2>&1 &'

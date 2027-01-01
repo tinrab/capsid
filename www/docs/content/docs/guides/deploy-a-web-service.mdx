@@ -1,17 +1,26 @@
 ---
 title: Deploy a web service with health checks and rollback
-description: Deploy an HTTP service with health checks, update it without downtime, roll it back, and give it a name and keys.
+description: Run a web service from a Docker image on your own server, with health checks, updates without downtime, rollback, canaries, and API keys.
 ---
 
-In this guide, you deploy nginx with two replicas and update it while it serves.
-Then you go back to the old version, try the new one on a tenth of the traffic, and put the service behind a host name with an API key.
+In this guide, you run nginx on your own Linux host and update it while it serves.
+Then you roll it back, try the new version on a tenth of the traffic, deploy an image of your own, and put the service behind a host name with an API key.
+
+Capsid starts the service from a Docker image, in small VMs.
+It sends traffic only to VMs that answer a health check, and starts a program again when it crashes or hangs.
 
 ## Before you start
 
-Only the last step needs more than a daemon: an [edge](/docs/reference/edge), which accepts HTTP requests for host names.
-[Change the daemon's flags](/docs/guides/change-the-daemons-flags) to add `--edge 127.0.0.1:8000` when you get there.
+You need a Linux host with [Capsid](/docs/installation), and port 8080 free on it.
+Run the commands there in a root shell, which `sudo -i` opens.
+
+If the host has no KVM, as is the case for many rented VMs, add the line `runtime = "gvisor"` below `kind` in the manifest.
+It then runs in [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) instead of a VM.
 
 ## Write the manifest
+
+A **manifest** is a file that describes a program for Capsid.
+This one describes a [service](/docs/concepts/workloads#services), a program that Capsid keeps running in a number of identical VMs, its **replicas**:
 
 ```toml title="site.toml"
 name = "site"
@@ -40,14 +49,16 @@ interval_ms = 5000
 failure_threshold = 3
 ```
 
+- With `replicas = 2`, one replica answers while the other starts again.
+  Each has the CPU, memory, and disk of `[resources]` for itself.
 - `[readiness]` decides when a replica gets traffic: when `GET /` on port 80 answers with a 2xx status.
-  An update waits for this check too.
+  An update waits for this check too, so a version that doesn't work never replaces one that does.
 - `[liveness]` finds a replica that hangs.
   After three failures in a row, Capsid stops the program, and `restart` starts it again.
   The check begins once the replica has been ready, so a slow start doesn't count as a failure.
-- `published_ports` opens port 8080 on the host.
+- `published_ports` opens port 8080 on the host and sends its connections to port 80 of the replicas that are ready.
   `0.0.0.0` lets other machines connect; without an address, only the host itself can.
-- `exposed_ports` lets a route lead to port 80, which the last step needs.
+- `exposed_ports` lets requests for a host name reach port 80, which the last step needs.
 
 A check can also connect to a TCP port or run a command; the [manifest reference](/docs/reference/manifest#checks) has all kinds.
 
@@ -72,7 +83,8 @@ capsid workload ls
 capsid workload inspect site
 ```
 
-`inspect` prints the whole record, with the ID of each replica's instance for `capsid logs` and `capsid exec`.
+`inspect` prints the whole record, with the ID of each replica's **instance**.
+An instance is one VM with its program, and the commands for it take that ID: `capsid logs INSTANCE` prints what nginx wrote, and `capsid exec -it INSTANCE -- sh` opens a shell inside.
 
 ## Update the service without downtime
 
@@ -97,7 +109,8 @@ Run the command in the last line:
 capsid deploy --expect 1 site.toml
 ```
 
-With `--expect`, the deploy fails if someone else changed the service after your plan.
+`generation` counts the changes to the service.
+With `--expect 1`, the deploy fails if someone else changed the service after your plan.
 
 Capsid replaces one replica at a time.
 It starts a new one, waits until it's ready, and then stops an old one, so the host needs room for a third replica during the update.
@@ -112,7 +125,8 @@ capsid events --follow --kind workload --name site
 
 ## Go back to an earlier version
 
-List the revisions, the oldest first, and go back to the first one:
+Capsid keeps each version of the service that you deployed as a **revision**, with its image and all of its settings.
+List them, the oldest first, and go back to the first one:
 
 ```sh
 capsid workload revisions site
@@ -120,12 +134,13 @@ capsid workload rollback site REVISION
 ```
 
 ```txt
-REVISION	IMAGE	MANIFEST
+REVISION	IMAGE	DIGEST
 4b1c…	docker.io/library/nginx:1.28-alpine	sha256:3a9f…
 e07d…	docker.io/library/nginx:1.29-alpine	sha256:b2c6…
 ```
 
 `REVISION` is the ID in the first column.
+The replicas are replaced one at a time, as in an update.
 A rollback doesn't change your file, so the next `capsid deploy site.toml` updates the service again.
 
 ## Try a version on some of the traffic
@@ -151,12 +166,14 @@ the update paused with 1 replicas on revision 91ae…; continue it with `capsid 
 
 One replica has the new version and gets 10% of the traffic.
 If it isn't ready, the old one takes its share.
-Give it more traffic, then update the rest:
+Look at its logs and at your own metrics, give it more traffic, and then update the rest:
 
 ```sh
 capsid workload traffic site 25
 capsid workload promote site
 ```
+
+To undo it instead, run the `rollback` command from the message.
 
 The two other fields are useful without a canary too.
 With `min_healthy_ms`, a new replica has to stay ready for 10 seconds before it counts, which catches programs that crash shortly after they start.
@@ -165,22 +182,86 @@ The [manifest reference](/docs/reference/manifest#updates) lists the other setti
 
 ## Deploy your own code
 
-Instead of `image`, the manifest can have `build`, which names a directory with a Dockerfile:
+So far, the image came from Docker Hub.
+To deploy a program of your own, put a Dockerfile next to the manifest, and let `capsid deploy` build it:
+
+```dockerfile title="Dockerfile"
+FROM docker.io/library/nginx:1.29-alpine
+COPY index.html /usr/share/nginx/html/index.html
+```
+
+```html title="index.html"
+<!doctype html>
+<title>My own site</title>
+<h1>It works</h1>
+```
+
+In the manifest, `build` takes the place of `image`, and names the directory with the Dockerfile.
+Without `canary`, the next deploy updates both replicas:
 
 ```toml title="site.toml"
 name = "site"
 kind = "service"
 build = "."
+replicas = 2
+restart = "on_failure"
+published_ports = ["0.0.0.0:8080:80"]
+exposed_ports = [80]
+
+[resources]
+vcpus = 1
+memory_mib = 256
+writable_mib = 512
+
+[readiness]
+kind = "http"
+port = 80
+path = "/"
+
+[liveness]
+kind = "http"
+port = 80
+path = "/"
+interval_ms = 5000
+failure_threshold = 3
+
+[update]
+auto_revert = true
+min_healthy_ms = 10000
 ```
 
-`capsid deploy site.toml` then builds the image, shows the build's output, and updates the service with the version that came out, such as `site@2`.
+```sh
+capsid deploy site.toml
+curl -s http://127.0.0.1:8080 | grep title
+```
+
+```txt
+<title>My own site</title>
+```
+
+The build runs in a VM of its own, so the host needs no Docker, but it needs 4 GiB of memory and 40 GiB of disk to spare.
+`capsid deploy` shows the build's output and updates the service with the version of the image that came out, `site@1`.
+The next change to your files makes `site@2`.
 If the files and the manifest are the same as before, the deploy changes nothing.
+
 The [manifest reference](/docs/reference/manifest#build) has the fields for build arguments, secrets, and the stage to build.
 
 ## Give it a name and keys
 
 Anyone who can reach a published port can use it.
-For clients on the internet, use a [route](/docs/concepts/routes): a host name at an edge, which lets in requests with a key.
+For clients on the internet, use a [route](/docs/concepts/routes) instead: a host name that leads to the service and lets in only requests with an API key.
+
+Routes need an **edge**, a daemon that accepts HTTP requests.
+Turn it on for this host:
+
+```sh
+capsid install --edge 127.0.0.1:8000
+```
+
+`capsid install` replaces the daemon's flags, so [repeat the ones you use](/docs/guides/change-the-daemons-flags).
+The daemon restarts, and the replicas keep running.
+
+Create the route and a key for it:
 
 ```sh
 capsid route put site --service site --port 80
@@ -197,8 +278,10 @@ curl -s http://site.localhost:8000 -H "Authorization: Bearer $KEY" | grep title
 ```
 
 Without the key, the edge answers with a 401.
+For a site that anyone may open, put the route with `--access public`.
 
-On a host that clients reach over the internet, give the route a real name with `--host site.example.com`, and let the edge [serve it over HTTPS](/docs/guides/serve-routes-over-https).
+Names under `localhost` work only on the host itself.
+For clients on the internet, give the route a real name with `--host site.example.com`, and let the edge listen on a public address and [serve HTTPS](/docs/guides/serve-routes-over-https).
 You can then remove `published_ports` from the file.
 An update can't change which host ports a service has, so remove the service and deploy it again.
 
@@ -208,9 +291,15 @@ An update can't change which host ports a service has, so remove the service and
 capsid key rm site-client
 capsid route rm site
 capsid workload rm site
+capsid image rm site --yes
+capsid dataset rm build-src-site --yes
+rm site.toml Dockerfile index.html
 ```
 
-If you added an edge only for this guide, install the daemon again without `--edge`.
+The dataset has the files that you built from.
+The steps of builds stay in the volume `build-cache`, which Capsid removes when no build used it for 14 days.
+
+If you added the edge only for this guide, run `capsid install` with [the daemon's other flags](/docs/guides/change-the-daemons-flags) and without `--edge`.
 
 ## Next
 

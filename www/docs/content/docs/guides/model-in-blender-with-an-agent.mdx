@@ -1,28 +1,57 @@
 ---
 title: Let an AI agent build a 3D model in Blender
-description: Let an agent build a 3D model step by step in a Blender that stays open, look at pictures of it, and export a .glb file.
+description: Let an AI agent model in a remote Blender over MCP, step by step, with pictures of each change, and export the result as a .glb file.
 ---
 
-In this guide, an agent builds a stool in Blender from Python code.
+In this guide, an AI agent builds a wooden stool in Blender by writing Python code.
 After each step it looks at pictures of the scene and corrects what is wrong.
 You then get the model as a `.glb` file, and make variants of it.
 
-Blender runs in a sandbox and stays open between the steps.
+Blender runs in a sandbox, which is a small VM that Capsid runs on a Linux host of yours, and stays open between the steps.
+Whatever code the agent writes, it runs in that VM and not on your machine, and you need no Blender and no graphics card.
 You can also do every step by hand, with the commands below.
 
 ## Before you start
 
-- For the agent, a [connection over MCP](/docs/guides/connect-an-agent-over-mcp), here to the project `coding-agent`.
-  To run only the commands below, leave out `--project coding-agent`.
-- At least one worker with 4 GiB of memory and 10 GiB of disk free.
-  Without KVM, forks need a worker whose daemon runs as root.
+- A [host with Capsid](/docs/installation) that has KVM, or [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) and a daemon that runs as root.
+- 4 GiB of memory and 10 GiB of disk free on the host.
+- The `capsid` command on the machine where the agent runs: the host itself, or [your own machine](/docs/guides/use-capsid-from-another-machine).
+- An agent that takes tools over the Model Context Protocol (MCP), such as Claude Code or Cursor.
+  To run only the commands below, you need none.
 
-You don't need Blender on any machine, and it needs no network in its sandbox.
 Capsid pulls an image with Blender 5.3.1 the first time, which takes several minutes.
+Blender needs no network in its sandbox.
+
+## Connect the agent
+
+Create a [project](/docs/concepts/projects) for the agent, which is a space with its own sandboxes and files:
+
+```sh
+capsid project create modeling
+```
+
+`capsid mcp` is a server that gives an agent tools for sandboxes, files, and Blender.
+Most clients take it as a command to start.
+In a client that reads `.mcp.json`, such as Claude Code, write this into the directory where you start the agent:
+
+```json title=".mcp.json"
+{
+  "mcpServers": {
+    "capsid": {
+      "command": "capsid",
+      "args": ["--project", "modeling", "mcp"]
+    }
+  }
+}
+```
+
+The tools work only in the project `modeling`, and the agent can't choose another one.
+The server itself acts with your own rights.
+An agent that can also run commands on your machine could use `capsid` with them, so give such an agent [a token for the project](/docs/guides/connect-an-agent-over-mcp#make-a-project-for-the-agent) instead.
 
 ## Ask for a model
 
-Describe the model with its size and what it's for:
+Start the agent, and describe the model with its size and what it's for:
 
 ```txt
 Model a three-legged wooden stool for a game in Blender. It's 70 cm high,
@@ -38,7 +67,7 @@ The next steps show these calls as commands.
 `blender_start` does the same as this command:
 
 ```sh
-capsid --project coding-agent blender start workshop
+capsid --project modeling blender start workshop
 ```
 
 It returns when Blender takes code.
@@ -79,7 +108,7 @@ stool(height=0.7, lean=0.15)
 ```
 
 ```sh
-capsid --project coding-agent blender exec workshop \
+capsid --project modeling blender exec workshop \
   --look iso=iso.png --look front=front.png < stool.py
 ```
 
@@ -103,7 +132,7 @@ Over MCP, the agent gets the pictures with the answer.
 Variables and functions stay, so the next code can call `stool` again:
 
 ```sh
-capsid --project coding-agent blender exec workshop \
+capsid --project modeling blender exec workshop \
   --look iso=iso.png --look front=front.png --code '
 bpy.ops.object.select_all(action="SELECT")
 bpy.ops.object.delete()
@@ -123,8 +152,8 @@ If Blender crashes, it starts again with the scene as it was before that code.
 A fork is a copy of the sandbox with the open scene and all variables, so an agent can try something without losing what it has:
 
 ```sh
-capsid --project coding-agent fork workshop --name workshop-low
-capsid --project coding-agent blender exec workshop-low --look iso=low.png --code '
+capsid --project modeling fork workshop --name workshop-low
+capsid --project modeling blender exec workshop-low --look iso=low.png --code '
 bpy.ops.object.select_all(action="SELECT")
 bpy.ops.object.delete()
 stool(height=0.45, lean=-0.25)
@@ -139,9 +168,9 @@ Over MCP, the tool is `sandbox_fork`.
 Export the model under `/work`, and copy it out:
 
 ```sh
-capsid --project coding-agent blender exec workshop --code \
+capsid --project modeling blender exec workshop --code \
   'bpy.ops.export_scene.gltf(filepath="/work/stool.glb")'
-capsid --project coding-agent cp workshop:/work/stool.glb .
+capsid --project modeling cp workshop:/work/stool.glb .
 ```
 
 An agent does the same with `fs_download`, which gives it a command to run in its own shell.
@@ -151,14 +180,16 @@ To change the model later in your own Blender, save the scene too, with `bpy.ops
 ## Build many models
 
 An open Blender is for finding out how to build something.
-When the code works, ask the agent for a script that builds a model from a name, and run it for the whole list with [`capsid blender run`](/docs/guides/build-3d-models-with-blender), which uses many sandboxes at once.
+When the code works, ask the agent for a script that builds a model from a name.
+[`capsid blender run`](/docs/guides/build-3d-models-with-blender) then runs the script for a whole list of names, in many sandboxes at once.
 
 ## Clean up
 
+Remove the project with its sandboxes, and the files:
+
 ```sh
-capsid --project coding-agent rm --force workshop
-capsid --project coding-agent rm --force workshop-low
-rm stool.py iso.png front.png low.png stool.glb
+capsid project rm modeling --purge --yes
+rm .mcp.json stool.py iso.png front.png low.png stool.glb
 ```
 
 ## Next

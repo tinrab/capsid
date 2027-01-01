@@ -1,18 +1,24 @@
 ---
-title: Encrypt data without holding the key
-description: Encrypt card numbers or tokens with a Capsid KMS key, so that the sandbox that stores them can't read them back, and rotate the key.
+title: Encrypt data with a self-hosted KMS
+description: Encrypt card numbers or tokens with a self-hosted KMS key, so that the program that stores them can't read them back, and rotate the key.
 ---
 
-In this guide, one sandbox encrypts customers' payment tokens and can't decrypt them.
-A second one, for billing, can.
-Only the [leader](/docs/concepts/clusters#roles), the controller that makes changes, opens the key, and neither sandbox ever has it.
+If a web shop keeps its customers' payment tokens in a database, whoever copies the database or takes over the shop's server has them all.
+In this guide, the program that takes the tokens encrypts them and can't decrypt them, and only the program that bills the customers can.
+Neither of them has the key.
+
+Capsid's **KMS** (key management service) keeps the key.
+A program sends it a value and gets the encrypted text back, or the other way around, if it may.
+The programs run in [sandboxes](/docs/concepts), VMs or containers that Capsid starts, so Capsid knows which one asks, and no password is needed.
+Only the [leader](/docs/concepts/clusters#roles), the daemon that makes changes in a cluster, opens the key.
 
 ## Before you start
 
-The daemon needs its [seal file](/docs/installation#install) or an open [keyring](/docs/concepts/secrets-and-identity#the-keyring), because KMS keys are stored encrypted.
+You need a [host with Capsid](/docs/installation).
+Its daemon needs the [seal file](/docs/installation#install) from the installation or an open [keyring](/docs/concepts/secrets-and-identity#the-keyring), because KMS keys are stored encrypted.
 
-The programs use the [Python SDK](/docs/reference/python-in-a-sandbox#kms-keys).
-Make an image that has it:
+The programs use `capsidpy`, the [Python SDK](/docs/reference/python-in-a-sandbox#kms-keys).
+Start a sandbox with internet access, install the SDK there, and save the result as an image:
 
 ```sh
 capsid run -d --name kms-setup --egress public \
@@ -27,6 +33,8 @@ capsid commit kms-setup kms-tools
 capsid kms create card-tokens --type aes256-gcm --rotate-every 90d
 ```
 
+`aes256-gcm` is the type for encryption, and [other types](/docs/reference/kms#types) sign.
+
 The leader adds a new version of the key every 90 days.
 It encrypts with the newest version, and still decrypts what older ones encrypted.
 
@@ -37,6 +45,9 @@ Start a sandbox that may use the key only to encrypt:
 ```sh
 capsid run -d --name checkout --kms card-tokens:encrypt kms-tools -- sleep infinity
 ```
+
+`card-tokens:encrypt` is the key and what the sandbox may do with it.
+The image has no command of its own to run, so `sleep infinity` keeps the sandbox running while you try the programs.
 
 This program encrypts a token, with the customer's ID as **context**:
 
@@ -58,8 +69,10 @@ cat sealed.txt
 capsid:v1:9mJ0…
 ```
 
-The ciphertext is text that you can store in any database.
-The context ties it to one customer: copied to another customer's row, it doesn't decrypt.
+The ciphertext is text that you can store in any database, and `v1` is the version of the key that made it.
+The context ties it to one customer.
+Somebody who can write to the database could otherwise copy one customer's token into the row of another, and the billing program would charge the wrong card.
+With the context, the copied ciphertext doesn't decrypt.
 
 This program decrypts a token, and Capsid refuses it in this sandbox:
 
@@ -99,7 +112,7 @@ With another customer's ID, the same ciphertext is refused:
 capsidpy.errors.InvalidInput: invalid_input: the ciphertext doesn't open under this key and context
 ```
 
-In a manifest, the two bindings are:
+If your programs are services that you deploy from a [manifest](/docs/concepts/workloads), the file of the shop has this:
 
 ```toml
 [[kms]]
@@ -107,10 +120,18 @@ name = "card-tokens"
 access = "encrypt"
 ```
 
+And the file of the billing service has this:
+
 ```toml
 [[kms]]
 name = "card-tokens"
 ```
+
+Somebody with the role [`member`](/docs/reference/roles#built-in-roles) in the [project](/docs/concepts/projects) can also start a sandbox that decrypts.
+So the separation protects against a program that's taken over, and not against the people who deploy.
+
+One call takes at most 64 KiB.
+For files, ask for a [data key](/docs/reference/python-in-a-sandbox#kms-keys), encrypt the file with that, and store the encrypted data key beside it.
 
 ## Retire an old version
 

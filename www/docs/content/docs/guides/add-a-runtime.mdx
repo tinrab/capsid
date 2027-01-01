@@ -1,9 +1,18 @@
 ---
 title: Add gVisor or Docker to a host
-description: Let a host run sandboxes in gVisor or Docker as well as Firecracker, for GPUs or for trusted images.
+description: Install gVisor's runsc or connect Docker on a Capsid host, to use GPUs, to run on servers without KVM, or to run trusted images as containers.
 ---
 
-In this guide, you add a second runtime to a host.
+Capsid starts each image in a [sandbox](/docs/concepts), and the **runtime** decides what kind it is.
+Firecracker, which comes with Capsid, starts a VM.
+In this guide, you add gVisor or Docker to a host, which start containers.
+
+| Runtime     | What a sandbox is                              | Add it for                                             |
+| ----------- | ---------------------------------------------- | ------------------------------------------------------ |
+| Firecracker | A VM with a Linux kernel of its own            | It's there already, and needs KVM                      |
+| gVisor      | A container whose kernel is a program, `runsc` | GPUs, hosts without KVM, and code that you don't trust |
+| Docker      | A container on the host's kernel               | Images that you trust                                  |
+
 Firecracker stays the default, and a sandbox asks for another one with `--runtime`.
 [Runtimes and isolation](/docs/architecture/runtimes) compares what each one protects against.
 
@@ -104,8 +113,8 @@ The last command prints the version of the host's kernel.
 `capsid install` replaces the daemon's flags, so [pass the ones it had](/docs/guides/change-the-daemons-flags) too.
 With this flag, the daemon starts only if Docker answers.
 
-The project `default` may use Docker.
-A project that you created may not, unless its [profile](/docs/reference/profiles#policy) lists the runtime:
+The [project](/docs/concepts/projects) `default`, where you work unless you name another, may use Docker.
+A project that you created may not, unless its [profile](/docs/reference/profiles#policy), the list of what it may do, has the runtime:
 
 ```sh
 sudo capsid profile put with-docker --runtimes firecracker,gvisor,docker

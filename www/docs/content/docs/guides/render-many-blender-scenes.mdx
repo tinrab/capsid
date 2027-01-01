@@ -1,19 +1,24 @@
 ---
 title: Render many Blender scenes on a cluster
-description: Render each Blender scene of a directory as a job of its own on your workers, and download the frames.
+description: 'Use your Linux servers as a small Blender render farm: render each .blend file of a directory in a job of its own, and download the frames.'
 ---
 
-In this guide, you render a directory of Blender scenes, each in a sandbox of its own on whichever worker has room.
-The frames arrive in a `renders/` directory on your machine.
+In this guide, you render a directory of `.blend` files on your own servers, as a small render farm.
+One command uploads the scenes, renders each in a Blender of its own on whichever server has room, and downloads the frames to a `renders/` directory on your machine.
+
+Each Blender runs in a sandbox, which is a small VM.
+Capsid starts one for each scene on your Linux hosts, its **workers**, and removes it when the scene is done.
+You don't need Blender on any machine.
+
 For another program that takes one input file at a time, such as a transcoder, [`capsid dev run`](/docs/guides/set-up-a-development-environment) has the same options.
 
 ## Before you start
 
-- The `capsid` command on the machine with the scenes, [connected to a host](/docs/guides/use-capsid-from-another-machine).
-- At least one worker with 4 GiB of memory and 10 GiB of disk free.
+- A [host with Capsid](/docs/installation) that has KVM, or [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) and a daemon that runs as root.
+- 4 GiB of memory and 10 GiB of disk free on the host.
   With [more workers](/docs/guides/add-workers), more scenes render at once.
+- The `capsid` command on the machine with the scenes, [connected to the host](/docs/guides/use-capsid-from-another-machine).
 
-You don't need Blender on any machine.
 Capsid pulls an image with Blender 5.3.1 the first time.
 
 ## Make some scenes
@@ -56,7 +61,7 @@ capsid blender run --each 'scenes/*.blend' --out renders --cpus 2 \
   -- {} -o 'renders/{stem}_####' -a
 ```
 
-`--each` starts one job for each file that the pattern matches.
+`--each` starts one job for each file that the pattern matches, and a job is one run of Blender in a sandbox.
 In the command, `{}` stands for the file's path, and `{stem}` for its name without `.blend`.
 What follows `--` goes to `blender -b`, so `-a` renders the animation.
 
@@ -120,7 +125,7 @@ capsid dataset rm blender-src --yes
 capsid dataset rm blender-out --yes
 ```
 
-This removes the uploads.
+This removes what Capsid keeps of the uploads and the frames, in two [datasets](/docs/concepts/datasets), which are versioned directories of files.
 Jobs are already removed if all of them succeeded, and otherwise `capsid job-group rm GROUP` does it.
 Your `renders/` directory stays, and so do `make_scenes.py` and `scenes/` if you made them.
 

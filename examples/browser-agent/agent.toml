@@ -1,8 +1,4 @@
-# browser-use in the sandbox of its browser, with a task and the JSON Schema of
-# the answer. The guide "Run a browser agent as a job" in the documentation makes
-# the image and the secret. Then:
-#
-#   capsid deploy agent.toml
+# A task for browser-use, and the JSON Schema of its answer.
 name = "front-page"
 kind = "job"
 image = "browser-agent"

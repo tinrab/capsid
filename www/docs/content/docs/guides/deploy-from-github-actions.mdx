@@ -1,45 +1,136 @@
 ---
 title: Build and deploy from GitHub Actions
-description: Build an image in a sandbox for each push, name it after the commit, and deploy it, without Docker or a registry.
+description: Build a Dockerfile and deploy it to your own server on each push to GitHub, without Docker, a registry, or SSH keys in the workflow.
 ---
 
-In this guide, each push to a repository's `main` branch builds its Dockerfile on your Capsid host and deploys the result.
-The runner sends only the files of the commit, so it needs neither Docker nor a registry.
+In this guide, each push to a repository's `main` branch builds its Dockerfile on your own Linux host, and updates the web service that runs there.
+A push that doesn't build or doesn't start changes nothing, and you can go back to the image of any recent commit.
+
+Capsid does both on the host: it builds the image in a small VM, and replaces the service's VMs one at a time.
+The runner sends only the files of the commit, so the workflow needs no Docker, no registry, and no SSH key.
 
 ## Before you start
 
-- A host whose API [the runner can reach](/docs/guides/use-capsid-from-another-machine#connect-through-a-route), such as `https://capsid.example.com`.
-- A repository with a `Dockerfile` and a [manifest](/docs/reference/manifest) next to it.
+- A Linux host with [Capsid](/docs/installation) and a public address, where port 443 is free and open to the internet.
+  A build needs 4 GiB of memory and 40 GiB of disk to spare there.
+- Two DNS names that point at that address, here `capsid.example.com` for Capsid's API, and `shop.example.com` for the service.
+- A repository on GitHub, and its clone on your machine with the [`gh` command](https://cli.github.com) signed in.
 
-The manifest names no version, and `build` names the directory with the Dockerfile:
+Run the `capsid` commands on the host in a root shell, which `sudo -i` opens.
+
+If the host has no KVM, as is the case for many rented VMs, add the line `runtime = "gvisor"` below `kind` in the manifest.
+It then runs in [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) instead of a VM.
+
+## Let the runner reach the host
+
+GitHub's runners are on the internet, so Capsid's API needs an address there, with a certificate that they trust.
+An **edge** is a Capsid daemon that accepts HTTP requests for host names.
+Turn it on, and let it get certificates from Let's Encrypt:
+
+```sh
+capsid install --edge 0.0.0.0:443 --edge-acme
+capsid certificate acme put \
+  --directory https://acme-v02.api.letsencrypt.org/directory \
+  --contact ops@example.com --agree-terms
+```
+
+`capsid install` replaces the daemon's flags, so [repeat the ones you use](/docs/guides/change-the-daemons-flags).
+`--agree-terms` accepts the terms of Let's Encrypt, which writes to the address in `--contact`.
+
+A **route** sends the requests for a host name to something in Capsid, here to the API:
+
+```sh
+capsid route put api --api --access public --host capsid.example.com
+capsid route ls
+```
+
+`--access public` lets every request through to the API, which refuses those without a valid token.
+Wait until the column CERTIFICATE says `ready`.
+
+If your runner is in the same private network as the host, [serve the API there](/docs/guides/use-capsid-from-another-machine#let-people-in-with-tokens) instead.
+
+## Create a project for the service
+
+A [project](/docs/concepts/projects) separates what belongs to one team or product, so that the workflow's token can't touch anything else.
+Its **profile** says what it may do, and this one lets it use `shop.example.com`:
+
+```sh
+capsid profile put shop --hosts example.com
+capsid project create shop --profile shop
+capsid --project shop route put site --service site --port 80 \
+  --access public --host shop.example.com
+```
+
+With `--hosts example.com`, each project that has the profile gets the name of the project in front of `example.com`, and the names below it.
+The route leads to a service that doesn't exist yet, so `https://shop.example.com` answers with a 503 until the first deploy.
+
+## Write the Dockerfile and the manifest
+
+Your repository may have a Dockerfile already.
+This one puts a page into nginx:
+
+```dockerfile title="Dockerfile"
+FROM docker.io/library/nginx:1.29-alpine
+COPY index.html /usr/share/nginx/html/index.html
+```
+
+```html title="index.html"
+<!doctype html>
+<title>Shop</title>
+<h1>Open all day</h1>
+```
+
+The **manifest** describes the service for Capsid: two identical VMs, its replicas, which get traffic once `GET /` answers on port 80.
+`build` names the directory with the Dockerfile, so nobody has to write a version into the file:
 
 ```toml title="site.toml"
 name = "site"
 kind = "service"
 build = "."
 replicas = 2
+restart = "on_failure"
 exposed_ports = [80]
+
+[resources]
+vcpus = 1
+memory_mib = 256
 
 [readiness]
 kind = "http"
 port = 80
 path = "/"
+
+[update]
+auto_revert = true
 ```
+
+- `exposed_ports` lets the route reach port 80.
+- `[readiness]` is what protects you from a bad commit: an update replaces a VM only after the new one has passed this check.
+- With `auto_revert`, an update that fails returns to the last version that worked.
+
+The [manifest reference](/docs/reference/manifest) has the other fields, such as environment variables, secrets, and volumes.
 
 ## Give the workflow a token
 
-Create a token that acts only in one project, and store its credentials file as a secret of the repository:
+Create a token that acts only in the project `shop`.
+`--credentials` writes it to a file, together with the address of the API:
 
 ```sh
-capsid project create shop
 capsid --project shop token create github --role member --ttl 90d \
   --url https://capsid.example.com --credentials github.json
-gh secret set CAPSID_CREDENTIALS_JSON < github.json
-rm github.json
 ```
 
 The role `member` can build, deploy, and read the build's output.
 After 90 days, make another token.
+
+Copy `github.json` to your machine, and store it as a secret of the repository.
+Run this in the clone:
+
+```sh
+gh secret set CAPSID_CREDENTIALS_JSON < github.json
+```
+
+Then delete the file on both machines, since whoever has it can deploy.
 
 ## Write the workflow
 
@@ -74,48 +165,90 @@ jobs:
         run: capsid image prune --unused-for 30d --yes
 ```
 
-- `capsid deploy` builds the image, and waits until the new replicas are ready.
+- The script installs only the `capsid` command, and the variable `CAPSID_CREDENTIALS` tells the command where the host is and who calls.
+- `capsid deploy` uploads the files, shows the build's output, and waits until the new replicas are ready.
   If the build or the update fails, the step fails, and the old replicas keep serving.
-- The steps of earlier builds are in the project's [cache](/docs/guides/build-an-image-from-a-dockerfile#what-the-cache-keeps), so the runner needs none of its own.
+- The steps of earlier builds stay in a cache on the host, so the runner needs none of its own.
 - `concurrency` runs one deploy at a time, so an older commit can't replace a newer one.
-- The name with the commit keeps that image until nothing used it for 30 days.
+- Each build makes a version of the image `site`, and Capsid keeps the newest 16.
+  The name with the commit keeps its image until nothing used it for 30 days.
+
+The command and the host should have the same release.
+The script installs the newest one.
+If you upgrade the host less often, install the host's release, which `capsid version` prints there, from `https://github.com/tinrab/capsid/releases/download/vVERSION/install.sh`.
 
 ## Push
 
-After a push, look at what the service runs:
+Commit the four files, push them, and follow the run:
+
+```sh
+git add Dockerfile index.html site.toml .github/workflows/deploy.yml
+git commit -m "Deploy with Capsid"
+git push origin main
+gh run watch
+```
+
+When the run has passed, your page is at `https://shop.example.com`.
+On the host, see which images there are and what the service ran:
 
 ```sh
 capsid --project shop image history site
 capsid --project shop workload revisions site
 ```
 
-To go back to a commit, name its image in place of `build`, as in `image = "site-1a2b3c4d5e6f"`, or [roll the service back](/docs/guides/roll-back-an-image#roll-a-service-back).
+## Go back to an earlier commit
+
+Each deploy is a **revision** of the service, with its image and its settings.
+To undo the last one at once, take the ID of the one before it from `workload revisions`:
+
+```sh
+capsid --project shop workload rollback site REVISION
+```
+
+The next push deploys the newest commit again.
+To stay on an older one, name its image in `site.toml` in place of `build`, and push that:
+
+```toml
+image = "site-1a2b3c4d5e6f"
+```
 
 ## Test an image before the deploy
 
-To run the tests of an image first, build it under another name before the step that deploys:
+To run tests inside the image first, build it under another name before the step that deploys.
+Replace `nginx -t`, which checks nginx's configuration, with the command that runs your tests:
 
 ```yaml
 - name: Build
   run: capsid build . -t site-test
 - name: Test
-  run: capsid run --rm site-test -- /app/run-tests
+  run: capsid run --rm site-test -- nginx -t
 ```
 
+`capsid run` ends with the status of the command, so a failed test stops the workflow before the deploy.
 The deploy then finds all steps in the cache, and deploys the same image.
-In gVisor, each image has its own cache, so give both builds one: `--cache site` in the workflow, and `build = { context = ".", cache = "site" }` in the manifest.
+
+On a host that runs sandboxes in gVisor, each image has its own cache, so give both builds one: `--cache site` in the workflow, and `build = { context = ".", cache = "site" }` in the manifest.
 
 ## Clean up
 
+On the host, remove the project with everything in it, and the address of the API:
+
 ```sh
-capsid --project shop token revoke github
-capsid --project shop workload rm site
-capsid --project shop image prune --yes
+capsid project rm shop --purge --yes
+capsid profile rm shop
+capsid route rm api
+capsid certificate acme rm
+```
+
+Then run `capsid install` with [the daemon's other flags](/docs/guides/change-the-daemons-flags), and without `--edge` and `--edge-acme`.
+In the clone, remove the secret:
+
+```sh
 gh secret delete CAPSID_CREDENTIALS_JSON
 ```
 
 ## Next
 
-- [Roll back an image to an earlier version](/docs/guides/roll-back-an-image)
+- [Roll back an image to an earlier version](/docs/guides/roll-back-an-image): what a version is, and how long it stays.
 - [Check every deploy with an admission hook](/docs/guides/check-deploys-with-a-hook): refuse images from anywhere but this project.
 - [Roles](/docs/reference/roles): a narrower role for the token.

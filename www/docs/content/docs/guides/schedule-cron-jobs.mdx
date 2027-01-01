@@ -1,12 +1,26 @@
 ---
 title: Schedule cron jobs
-description: Run an image on a cron schedule with a time limit and retries, read what each run printed, and schedule a Python function.
+description: Run a Docker image or a Python function on a cron schedule on your own server, with a time limit, retries, and the output of each run.
 ---
 
-In this guide, you run a command every night at three, with a time limit and retries.
-Then you do the same with a Python function.
+In this guide, a command from a Docker image runs on your own Linux host every night at three, in a small VM.
+It has a time limit, and runs again when it fails, and you can see afterwards how each run ended and what it printed.
+Then you do the same with a Python function, for which you need no image of your own.
+
+Capsid keeps the schedule and starts a VM only for the run, so nothing uses memory in between.
+
+## Before you start
+
+You need a Linux host with [Capsid](/docs/installation).
+Run the commands there in a root shell, which `sudo -i` opens.
+
+If the host has no KVM, as is the case for many rented VMs, add the line `runtime = "gvisor"` below `kind` in the manifest.
+It then runs in [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) instead of a VM.
 
 ## Write the job
+
+A **manifest** is a file that describes a program for Capsid.
+This one describes a [job](/docs/concepts/jobs), a program that runs until it's done:
 
 ```toml title="nightly.toml"
 name = "nightly"
@@ -28,14 +42,18 @@ max_attempts = 3
 backoff_ms = 5000
 ```
 
-One attempt may take up to 10 minutes.
+`image` and `argv` are what runs, here a small script in Alpine Linux.
+A job reaches nothing on the network unless you allow it, and `egress = "public"` lets this one reach the internet.
+
+`schedule` has the five fields of cron: the minute, the hour, the day of the month, the month, and the day of the week.
+It can have a field for seconds in front: `*/30 * * * * *` is every 30 seconds.
+Without `timezone`, the times are in UTC.
+
+Each start of the program is an **attempt**, and one attempt may take up to 10 minutes.
 If it fails, Capsid tries again, at most twice: after 5 seconds, and then after 10.
 
 An attempt fails when the command exits with a status other than 0.
 A shell pipeline has the status of its last command, so `wget … | head` would succeed even if `wget` failed.
-
-`schedule` can have a field for seconds in front: `*/30 * * * * *` is every 30 seconds.
-Without `timezone`, the times are in UTC.
 
 If a run hasn't finished when the next one is due, Capsid skips the next one.
 Set `concurrency` in `[job]` to `queue` to start it afterwards, or to `replace` to stop the old run.
@@ -59,7 +77,8 @@ RUN        ATTEMPTS  STATE
 ff0750a8…  1         succeeded
 ```
 
-All runs use one instance, whose ID you need to read their output:
+All runs use one [instance](/docs/concepts/instances), which is Capsid's record of a VM with its disk.
+You need its ID to read their output:
 
 ```sh
 capsid workload inspect nightly --json | grep -o '"instance": *"[^"]*"' | sort -u
@@ -70,6 +89,7 @@ capsid logs INSTANCE
 For an earlier one, take its ID from `capsid attempts INSTANCE` and add `--attempt ATTEMPT`.
 
 Because the instance stays the same, files that one run writes are there in the next one.
+Keep results that matter in another place, such as a [bucket](/docs/concepts/buckets), because the files are lost with the instance.
 Don't remove the instance: without it, the job can't run until you remove and deploy it again.
 
 If a run failed after its last attempt, you can start another one before the next night:
@@ -81,7 +101,7 @@ capsid workload retry nightly
 ## Change the job
 
 You can't deploy a changed manifest over a job.
-Remove the job, and deploy the new file:
+Remove the job with its runs, and deploy the new file, which also runs it once:
 
 ```sh
 capsid workload rm nightly
@@ -90,9 +110,22 @@ capsid deploy nightly.toml
 
 ## From Python
 
-This part needs the [Python SDK](/docs/guides/deploy-python-functions#install-the-sdk).
+If the work is Python code, you can schedule a function instead of an image.
+A [function](/docs/concepts/functions) is code that Capsid runs in a VM whenever somebody calls it, here the schedule.
+
+You need Python 3.12 or later on the host, and Capsid's Python package in a virtual environment:
+
+```sh
+python3 -m venv venv
+. venv/bin/activate
+pip install capsidpy
+```
+
+`App` groups functions under a name, and `@app.function` has the same settings as the manifest, with the times in seconds:
 
 ```python title="site_report.py"
+import urllib.request
+
 import capsidpy
 
 app = capsidpy.App("site-report")
@@ -100,8 +133,6 @@ app = capsidpy.App("site-report")
 
 @app.function(schedule="0 3 * * *", timezone="Europe/Berlin", egress="public", timeout=600, retries=2)
 def check():
-    import urllib.request
-
     with urllib.request.urlopen("https://example.com") as response:
         print(response.status)
 
@@ -114,8 +145,9 @@ if __name__ == "__main__":
 python3 site_report.py
 ```
 
-Capsid now calls the function every night, also when your machine is off.
-Deploying it doesn't call it, so call it once to test it:
+This uploads the code, which runs in the official Python image with your Python's version.
+Capsid now calls the function every night.
+Unlike with a job, deploying it doesn't run it, so call it once to test it:
 
 ```sh
 capsid function call site-report-check
@@ -134,6 +166,9 @@ capsid function logs CALL_ID
 ```
 
 A function starts each call in a new sandbox, unless it has `reuse=True`, so no files stay from one night to the next.
+
+To change the function, edit the file and run it again.
+You can do that from [another machine](/docs/guides/use-capsid-from-another-machine) too, which doesn't have to stay on for the schedule.
 
 ## Clean up
 

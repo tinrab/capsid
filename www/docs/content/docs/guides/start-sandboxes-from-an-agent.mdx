@@ -1,16 +1,21 @@
 ---
 title: Let an AI agent start its own sandboxes
-description: Give a program in a sandbox a budget to start other sandboxes, so an agent can try code without access to your cluster.
+description: Let an AI agent run each program it writes in a new sandbox, within a budget of CPUs and memory, and without a token for your cluster.
 ---
 
-In this guide, you run an agent in a sandbox, and the agent starts a sandbox for each program it wants to try.
-Code that crashes or fills its disk then does so in a sandbox of its own, away from the agent.
-The agent needs no token, and can't use more than the budget you give it.
+An agent that writes code has to run it somewhere.
+In this guide, the agent runs in a sandbox, and starts another sandbox for each program that it wants to try.
+A program that crashes, fills its disk, or deletes files does so there, and the agent keeps working.
+
+Capsid runs each sandbox as a small VM on a Linux host of yours.
+You give the agent a budget of sandboxes, CPUs, and memory, so it needs no token for Capsid and can't use more than that.
+You first try this with a script in place of a model, and then with Claude, which writes the programs itself.
 
 ## Before you start
 
-- A host with Capsid, and a root shell on it.
+- A [host with Capsid](/docs/installation) that has 4 vCPUs and 4 GiB of memory free, and a root shell on it.
 - Python with `pip`, to get the package that the agent uses.
+- For [the part with a model](#let-a-model-write-the-programs), a key for the [Anthropic API](https://platform.claude.com/) in the variable `ANTHROPIC_API_KEY`, and 40 GiB of free disk on the host.
 
 ## Write the agent
 
@@ -44,9 +49,11 @@ for name, child in children.items():
 ```
 
 `capsidpy.spawn` starts a sandbox and returns at once, so the three run at the same time.
+`wait` returns when the program has ended, and `logs` has what it printed.
 
 The script imports the [`capsidpy` package](/docs/reference/python-in-a-sandbox), which needs nothing but Python's standard library.
-Install it next to the script, and upload the directory as a **bundle**, which is code that sandboxes mount:
+Install it next to the script, and upload the directory as a **bundle**, which is a directory of code that sandboxes mount.
+That way, the agent can run in a public Python image, and you don't have to build one:
 
 ```sh
 pip install --target agent capsidpy
@@ -58,7 +65,8 @@ The same files give the same ID on any machine.
 
 ## Give the agent a budget
 
-Write the agent's manifest.
+The agent is a [job](/docs/concepts/jobs), which is a program that runs until it's done.
+You describe it in a file, its manifest.
 Replace `BUNDLE_ID` with the ID that the import printed, `sha256:` included:
 
 ```toml title="agent.toml"
@@ -78,6 +86,7 @@ images = ["docker.io/library/python:3.13-slim"]
 `[children]` is the budget.
 This agent can have 3 sandboxes at a time, with 3 vCPUs and 768 MiB together, from this one image.
 A job without this table can't start any.
+`images` keeps the agent from starting anything else that your project has, such as an image with your own code.
 
 Capsid reserves the budget when the agent starts, so its sandboxes don't have to wait for room.
 A sandbox counts until the agent removes it, even when its program has ended.
@@ -105,12 +114,129 @@ SyntaxError: '(' was never closed
 ```
 
 The third program failed, and the agent got its error to read.
+A model can correct the program from that, which is what the next part does.
+
+## Let a model write the programs
+
+Now Claude gets one tool, which runs a Python program in a new sandbox and returns what it printed.
+The library calls the tool as often as the model asks for it:
+
+```sh
+mkdir solver
+```
+
+```python title="solver/solver.py"
+import itertools
+import json
+import sys
+
+import anthropic
+import capsidpy
+from anthropic import beta_tool
+
+IMAGE = "docker.io/library/python:3.13-slim"
+SMALL = {"vcpus": 1, "memory_mib": 256, "writable_mib": 256}
+numbers = itertools.count(1)
+
+
+@beta_tool
+def run_python(code: str) -> str:
+    """Run a Python 3.13 program in a new sandbox, which has no network and only the standard library.
+
+    Returns how the program ended and what it printed, errors included.
+
+    Args:
+        code: The whole program.
+    """
+    child = capsidpy.spawn(
+        f"try-{next(numbers)}",
+        IMAGE,
+        ["python3", "-c", code],
+        resources=SMALL,
+        job={"timeout_ms": 60_000},
+    )
+    result = child.wait()["job"]["state"]["result"]
+    output = child.logs()["text"][-20_000:]
+    child.remove()
+    print("ran a program:", result["outcome"], flush=True)
+    return json.dumps({"outcome": result["outcome"], "output": output})
+
+
+runner = anthropic.Anthropic().beta.messages.tool_runner(
+    model="claude-opus-5-6",
+    max_tokens=16_000,
+    max_iterations=20,
+    tools=[run_python],
+    messages=[{"role": "user", "content": sys.argv[1]}],
+)
+answer = runner.until_done()
+print("".join(block.text for block in answer.content if block.type == "text"))
+```
+
+`timeout_ms` ends a program that never stops, after a minute, and the model reads that it took too long.
+`max_iterations` ends the agent after 20 answers of the model, so a task that it can't solve doesn't cost you more than that.
+
+The library of Anthropic has parts that are compiled for one version of Python, so this agent gets an image of its own instead of a bundle:
+
+```dockerfile title="solver/Dockerfile"
+FROM docker.io/library/python:3.13-slim
+RUN pip install --no-cache-dir anthropic capsidpy
+COPY solver.py /app/solver.py
+```
+
+Build it, and store your key as a [secret](/docs/concepts/secrets-and-identity), which Capsid keeps encrypted:
+
+```sh
+capsid build solver -t solver
+printf '%s' "$ANTHROPIC_API_KEY" | capsid secret put solver-key
+```
+
+```toml title="solver.toml"
+name = "solver"
+kind = "job"
+image = "solver"
+argv = [
+    "python3",
+    "/app/solver.py",
+    "How many numbers below 1,000,000 are palindromes both in base 10 and in base 2? Count them with a program, and check the count with a second one that works in another way.",
+]
+
+[egress.allow]
+secrets = ["ANTHROPIC_API_KEY=solver-key@api.anthropic.com:x-api-key"]
+
+[children]
+max = 3
+vcpus = 3
+memory_mib = 768
+images = ["docker.io/library/python:3.13-slim"]
+
+[job]
+timeout_ms = 1800000
+```
+
+`[egress.allow]` is what the agent can reach, here only `api.anthropic.com`.
+Capsid adds the key to the requests to that host [outside the sandbox](/docs/guides/restrict-outbound-traffic#keep-api-keys-out-of-the-sandbox), so neither the agent nor a program that it runs can read the key.
+The variable `ANTHROPIC_API_KEY` holds a placeholder, because the library doesn't start without one.
+
+```sh
+capsid deploy solver.toml --timeout 30m
+```
+
+Read the output as before, with the ID after `instance` in place of `INSTANCE`:
+
+```sh
+capsid logs INSTANCE
+```
+
+There is a line for each program that the model ran, and then its answer.
+To give the agent another task, change the text in `solver.toml`, remove the job with `capsid workload rm solver`, and deploy it again.
 
 ## What the agent's sandboxes can do
 
 A sandbox that the agent starts is its **child**, and never gets more than the agent has:
 
 - It has no network access unless the agent asks for it, and then no more than the agent's own.
+  The code above doesn't ask, so a program that the model wrote can't send anything out.
 - It can't publish ports, receive secrets, or mount volumes.
 - It's removed when the agent ends.
 
@@ -120,7 +246,8 @@ The [guest API](/docs/reference/guest-api#child-sandboxes) has all the rules.
 
 ## Start a sandbox from another language
 
-`capsidpy.spawn` sends an HTTP request that any program in the agent's sandbox can send:
+`capsidpy.spawn` sends an HTTP request to the [guest API](/docs/reference/guest-api), which Capsid serves in every sandbox at `127.0.0.1:7377`.
+Any program in the agent's sandbox can send it:
 
 ```sh
 curl -s http://127.0.0.1:7377/v1/children \
@@ -129,7 +256,10 @@ curl -s http://127.0.0.1:7377/v1/children \
   -d '{"name": "try-1", "kind": "job", "image": "docker.io/library/python:3.13-slim", "argv": ["python3", "-V"]}'
 ```
 
-A [script](/docs/concepts/scripts) can have a budget as well, in [`[sandboxes]`](/docs/reference/script-bindings#sandboxes) of its `script.toml`.
+`x-capsid-request-id` is any UUID.
+If the connection breaks, send the request again with the same one, and you don't get a second sandbox.
+
+A [script](/docs/concepts/scripts), which is JavaScript that runs in Capsid without a sandbox of its own, can have a budget as well, in [`[sandboxes]`](/docs/reference/script-bindings#sandboxes) of its `script.toml`.
 
 ## Drive a sandbox from outside
 
@@ -160,10 +290,13 @@ The exit code also says which failure it was. [Failures and exit codes](/docs/re
 
 ```sh
 capsid workload rm planner
+capsid workload rm solver
 capsid bundle rm BUNDLE_ID
+capsid image rm solver --yes
+capsid secret rm solver-key
 capsid stop workbench
 capsid rm workbench
-rm -r agent agent.toml
+rm -r agent agent.toml solver solver.toml
 ```
 
 ## Next

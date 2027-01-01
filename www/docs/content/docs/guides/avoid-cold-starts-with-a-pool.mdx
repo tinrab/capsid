@@ -3,12 +3,20 @@ title: Avoid cold starts with a pool of warm sandboxes
 description: Keep a few Capsid sandboxes started and waiting, so that the next user gets one at once.
 ---
 
-A new sandbox has to boot first.
-If someone waits for that, keep a few started ahead of time in a **pool**, and take one when you need it.
+In this guide, you keep two sandboxes with Python started and waiting, and hand one to each task at once, without the wait for a start.
+That's for programs that start a sandbox while somebody waits, such as an agent that runs code for a user.
+
+A **sandbox** is an isolated place where a program runs, in [Capsid](/docs) a small VM that starts from a Docker image.
+A new one has to boot, and then to start its program.
+A **pool** does that ahead of time.
+Your program claims a sandbox from it, uses it for a limited time, and gives it back, and the pool starts another in its place.
 
 ## Before you start
 
 You need a [host with Capsid](/docs/installation) with room for four sandboxes of 1 vCPU and 512 MiB of memory.
+Run the commands there, in a root shell.
+
+For the Python program in this guide, you also need Python 3.12 or later with `venv`.
 
 A pool doesn't pull its image, so pull it first:
 
@@ -36,8 +44,12 @@ writable_mib = 512
 capsid pool deploy pool.toml
 ```
 
-Capsid keeps 2 sandboxes waiting (`ready`), on different [workers](/docs/concepts/clusters#roles) if it can.
-There are never more than 4 (`max_total`), including the ones in use.
+Capsid keeps 2 sandboxes waiting (`ready`), on different [hosts](/docs/concepts/clusters#roles) if you have several.
+There are never more than 4 (`max_total`), including the ones in use, so that a rush of tasks can't fill the host.
+`argv` is the program that runs while a sandbox waits.
+Here it does nothing, and your tasks run as commands next to it.
+
+`capsid pool inspect python` shows the sandboxes and whether they're ready.
 
 ## Take a sandbox
 
@@ -50,7 +62,8 @@ lease ec8f230c-0cad-4e2d-9224-f3026484aeb5
 626aba9e-dcba-4793-b407-c134ad6a09f8
 ```
 
-The first line is the lease, on standard error, and the second is the sandbox's ID, on standard output.
+The first line is the **lease**, your right to use the sandbox for a limited time, on standard error.
+The second is the sandbox's ID, on standard output.
 Use them as `LEASE` and `SANDBOX` in the commands below.
 
 Use the sandbox like any other:
@@ -67,6 +80,34 @@ If no sandbox is ready, the pool starts one for you, and the command waits for i
 `--wait 10s` sets another limit, and with `--wait 0s` the claim fails at once.
 A claim that fails says why, for example that the pool has its maximum of 4 sandboxes.
 
+Your own program claims sandboxes the same way.
+With the Python SDK, it runs the `capsid` command and then uses the sandbox as an object:
+
+```sh
+python3 -m venv venv
+venv/bin/pip install capsidpy
+```
+
+```python title="claim.py"
+import capsidpy
+
+capsid = capsidpy.Cli.default()
+claim = capsid.json("pool", "claim", "python", "--lease", "5m")
+try:
+    sandbox = capsidpy.Sandbox.attach(claim["state"]["selection"]["instance"])
+    sandbox.fs.write("/root/main.py", "print(6 * 7)")
+    print(sandbox.exec("python3", "/root/main.py", timeout=30).text)
+finally:
+    capsid.json("pool", "release", claim["id"])
+```
+
+```sh
+venv/bin/python claim.py
+```
+
+It prints `42`.
+`finally` gives the sandbox back also when the code fails.
+
 ## Renew the lease
 
 ```sh
@@ -82,13 +123,14 @@ A program that may run for hours can take a short lease and renew it, so that a 
 capsid pool release LEASE
 ```
 
+Releasing ends the claim early.
 The sandbox is removed and never used again, so the next user doesn't see your files.
 The same happens when the lease ends, even if your program has crashed.
 
 ## Give a claim its own settings
 
 The waiting sandboxes are all the same.
-What your task needs comes with the claim, here a variable, a secret, a file, and a label:
+What your task needs comes with the claim, here a variable, a [secret](/docs/concepts/secrets-and-identity#secrets), a file, and a label:
 
 ```sh
 printf '%s' 'an-api-key' | capsid secret put pool-demo-key
@@ -167,6 +209,7 @@ When a worker is full, waiting sandboxes are stopped to make room for any work t
 ```sh
 capsid pool rm python --force
 capsid secret rm pool-demo-key
+rm -r pool.toml task.json claim.py venv
 ```
 
 `--force` also stops the sandboxes that are in use.

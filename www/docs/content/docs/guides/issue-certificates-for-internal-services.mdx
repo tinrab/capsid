@@ -1,20 +1,19 @@
 ---
 title: Issue TLS certificates for internal services
-description: Give a project's services TLS certificates from its own Capsid certificate authority, renewed for them, and let clients trust only that authority.
+description: Run a private certificate authority for internal HTTPS, give each service a short-lived certificate that renews itself, and let clients trust only that CA.
 ---
 
-In this guide, a sandbox serves HTTPS under a private name, and another one calls it and trusts only your project's own certificate authority.
-You need no public CA, and Capsid replaces each certificate before it expires.
+Services that talk to each other inside your network have names that no public certificate authority signs, such as `invoices.internal.acme.example`.
+In this guide, you create a certificate authority (CA) of your own, a server gets a certificate from it, and a client calls the server over HTTPS and trusts only this CA.
+Capsid keeps the CA's key, and replaces each certificate before it expires.
+
+Both programs run in [sandboxes](/docs/concepts), VMs or containers that Capsid starts from an image.
+At the end, a program outside Capsid gets a certificate too.
 
 ## Before you start
 
-The daemon needs its [seal file](/docs/installation#install) or an open [keyring](/docs/concepts/secrets-and-identity#the-keyring), because the authority's key is stored encrypted.
-
-The two sandboxes reach each other over a [private network](/docs/guides/connect-services):
-
-```sh
-capsid network create accounting --service invoices:8443
-```
+You need a [host with Capsid](/docs/installation).
+Its daemon needs the [seal file](/docs/installation#install) from the installation or an open [keyring](/docs/concepts/secrets-and-identity#the-keyring), because the authority's key is stored encrypted.
 
 ## Create the authority
 
@@ -22,27 +21,64 @@ capsid network create accounting --service invoices:8443
 capsid ca create internal --domain internal.acme.example
 ```
 
-The authority signs certificates only for `internal.acme.example` and the names under it.
+The authority signs certificates only for `internal.acme.example` and the names under it, which don't have to exist in DNS.
 Its root certificate says so too, so a client that checks name constraints, as OpenSSL and rustls do, refuses any other name.
+Even a stolen key of this CA can't make a certificate for your bank that such a client accepts.
+
+It belongs to your [project](/docs/concepts/projects), and every sandbox of the project can get certificates from it.
 
 ## Serve HTTPS
 
-`--certificate` asks for a certificate from the authority `internal`:
+Before the server starts, Capsid writes its certificate and key to a directory in the sandbox.
+A certificate is valid for 24 hours, and Capsid replaces the files after 12.
+So the server has to read them again while it runs, or clients refuse it after a day:
+
+```python title="serve.py"
+import http.server
+import ssl
+import threading
+import time
+
+FILES = "/run/capsid/certificates/web"
+
+context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+context.load_cert_chain(f"{FILES}/certificate.pem", f"{FILES}/key.pem")
+
+
+def reload():
+    while True:
+        time.sleep(600)
+        try:
+            context.load_cert_chain(f"{FILES}/certificate.pem", f"{FILES}/key.pem")
+        except ssl.SSLError as error:
+            # One of the two files was new and the other wasn't yet.
+            print("the certificate stays for now:", error, flush=True)
+
+
+threading.Thread(target=reload, daemon=True).start()
+server = http.server.ThreadingHTTPServer(("", 8443), http.server.SimpleHTTPRequestHandler)
+server.socket = context.wrap_socket(server.socket, server_side=True)
+server.serve_forever()
+```
+
+It loads the files every 10 minutes, and each new connection gets the newest certificate.
+For nginx and most other servers, a reload of the configuration does the same.
+
+Two sandboxes can't reach each other until they share a **private network**, on which one offers a service and the other may call it.
+Create the network, and start the server on it:
 
 ```sh
+capsid network create accounting --service invoices:8443
 capsid run -d --name invoices \
   --network accounting --private-service invoices:8443 \
   --certificate web=internal:invoices.internal.acme.example \
-  docker.io/library/python:3.14-slim -- python3 -m http.server 8443 \
-  --tls-cert /run/capsid/certificates/web/certificate.pem \
-  --tls-key /run/capsid/certificates/web/key.pem
+  docker.io/library/python:3.13-slim -- python3 -c "$(cat serve.py)"
 ```
 
-Before the program starts, Capsid writes `certificate.pem`, `key.pem`, and `bundle.pem` to `/run/capsid/certificates/web/`.
-A certificate is valid for 24 hours, and Capsid replaces the files after 12.
-A program that reads its certificate only when it starts, as this one does, has to restart at least every 12 hours.
+`--certificate` has three parts: the directory `web` below `/run/capsid/certificates/`, the authority `internal`, and the name in the certificate.
+The directory also has `bundle.pem`, with the root certificates of the CA.
 
-In a manifest:
+In a [manifest](/docs/concepts/workloads), the file of a service that you deploy, the same is:
 
 ```toml
 [[identity.certificates]]
@@ -53,17 +89,19 @@ names = ["invoices.internal.acme.example"]
 
 ## Call the service over HTTPS
 
-The **bundle** has the root certificate that a client needs:
+A client knows no CA but the public ones, so it has to get the root certificate of yours.
+The **bundle** has it:
 
 ```sh
 capsid ca bundle internal > roots.pem
 capsid run -d --name accountant \
   --network accounting --allow-service invoices:8443 \
-  docker.io/library/python:3.14-slim -- sleep infinity
+  docker.io/library/python:3.13-slim -- sleep infinity
 capsid cp roots.pem accountant:/root/roots.pem
 ```
 
-This program connects to `invoices` and checks that the certificate has the private name:
+The name on the private network is `invoices`, and the one in the certificate is `invoices.internal.acme.example`.
+So this program connects to the first and checks the second:
 
 ```python title="call.py"
 import socket
@@ -86,6 +124,8 @@ capsid exec -i accountant -- python3 - < call.py
 HTTP/1.0 200 OK
 ```
 
+Without `cafile`, the same program fails, because no public CA signed the certificate.
+
 A program that runs for long can read the bundle itself, so that it gets a new root too.
 Start its sandbox with `--ca internal:trust`, and use [`CertificateAuthority("internal").bundle()`](/docs/reference/python-in-a-sandbox#certificate-authorities) from the Python SDK.
 
@@ -104,6 +144,8 @@ capsid ca issue internal --csr ledger.csr --output-dir ./ledger
 Capsid doesn't renew this certificate, so issue another one before the 24 hours end.
 
 ## Rotate the root
+
+If the CA's key may have leaked, or your rules ask for it, replace the root:
 
 ```sh
 capsid ca rotate internal

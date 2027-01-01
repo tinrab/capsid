@@ -1,18 +1,33 @@
 ---
 title: Keep an agent's browser signed in to websites
-description: Keep a browser's logins in a profile, let an agent type passwords and one-time codes that it can't read, and limit the sites it can reach.
+description: Save an agent's browser logins and cookies in a profile, let it type passwords and one-time codes that it can't read, and limit the sites it opens.
 ---
 
-In this guide, you keep the sign-ins of a browser in a profile, so that the browsers you start later are signed in too.
+An agent that works on websites needs to be signed in, and you don't want to sign in again for each browser or to show a model your password.
+In this guide, you run Chromium in a sandbox, which is a small VM that Capsid runs on a Linux host of yours.
+You sign in once on its screen, and keep the cookies in a profile, so that the browsers you start later are signed in too.
+
 You also store a password that an agent can type but doesn't see, and allow the browser only the hosts that its task needs.
 
 `shop.example.com` stands for the site that you sign in to.
 
 ## Before you start
 
-- The image of [the browser](/docs/guides/run-a-browser-for-an-agent#build-the-image), from `capsid browser build`.
-- 10 GiB of free disk on the host.
-- `jq` on your machine.
+- A [host with Capsid](/docs/installation) that has KVM, or [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) and a daemon that runs as root.
+- The `capsid` command, there or [on your machine](/docs/guides/use-capsid-from-another-machine).
+- 40 GiB of free disk on the host to build the browser's image, and 2 GiB of memory for each browser that runs.
+
+## Build the browser's image
+
+An [image](/docs/concepts/images) is the files that a sandbox starts with.
+This command builds one named `browser`, with Chromium from Debian, a screen, and Playwright:
+
+```sh
+capsid browser build
+```
+
+It takes about 5 minutes.
+If `capsid image ls` lists `browser` already, skip it, and build it again every few weeks to get a newer Chromium.
 
 ## Keep a profile
 
@@ -20,10 +35,18 @@ You also store a password that an agent can type but doesn't see, and allow the 
 capsid browser start buyer https://shop.example.com --profile shopping
 ```
 
-`--profile` names a volume, which Capsid creates the first time.
+`--profile` names a [volume](/docs/concepts/storage), which is a disk that outlives the sandbox that mounts it.
+Capsid creates it the first time.
 It holds Chromium's profile: cookies, the storage of sites, and the history.
 
-Sign in on the screen with `capsid screen buyer`, and then remove the browser:
+Open the browser's screen, and sign in there with your own mouse and keyboard:
+
+```sh
+capsid screen buyer
+```
+
+Press Ctrl+C in the terminal when you're done, and then remove the browser.
+`capsid stop` lets Chromium write its last cookies before it quits:
 
 ```sh
 capsid stop buyer
@@ -36,12 +59,29 @@ The profile stays, so the next browser with it is signed in:
 capsid browser start buyer https://shop.example.com --profile shopping
 ```
 
+Look at the page, as a picture or on the screen, to see that you're still signed in:
+
+```sh
+capsid screen buyer --shot buyer.png
+```
+
 A profile keeps what Chromium keeps when you quit it on your own computer.
 Some sites sign you in only until the browser quits, unless you tick a box such as "Stay signed in".
-Browsers that [sleep](/docs/guides/let-idle-sandboxes-sleep) don't quit, so they keep those sign-ins too.
+A browser that nobody uses for 10 minutes [sleeps](/docs/guides/let-idle-sandboxes-sleep) until the next command.
+It doesn't quit, so it keeps those sign-ins too.
 
 One browser at a time can use a profile.
-For several at once, [copy a running browser](/docs/guides/run-a-browser-for-an-agent#copy-the-browser).
+For several at once, copy a running browser.
+The first command saves it to disk with its memory and its profile, as a [checkpoint](/docs/concepts/checkpoints), and the second starts two sandboxes from there, both signed in:
+
+```sh
+capsid checkpoint create buyer --name signed-in --keep-running
+capsid checkpoint fork signed-in --name buyer-a --name buyer-b
+capsid checkpoint rm signed-in
+```
+
+Each copy has a profile of its own, in the volumes `buyer-a-shopping` and `buyer-b-shopping`.
+Some sites end a session that is used from several browsers at once.
 
 <Callout type="warn">
   Whoever can start a sandbox with the volume `shopping` has your sign-ins. Give an agent its own
@@ -50,7 +90,9 @@ For several at once, [copy a running browser](/docs/guides/run-a-browser-for-an-
 
 ## Let the agent type a password
 
-Store the password as a secret, and say where the browser may type it:
+When a site signs the browser out, the agent needs the password again.
+Store it as a [secret](/docs/concepts/secrets-and-identity), which Capsid keeps encrypted, and name the one host at which the browser may type it.
+A running browser can't get a new secret, so start it again:
 
 ```sh
 printf '%s' 'PASSWORD' | capsid secret put shop-password
@@ -61,7 +103,8 @@ capsid browser start buyer https://shop.example.com/login \
 ```
 
 Now the password has the name `PASSWORD` in this browser.
-Type it by that name into a field:
+Type it by that name into a field, which you name with a [selector of Playwright](https://playwright.dev/docs/locators).
+`run` executes Playwright code in the browser, for everything that isn't secret:
 
 ```sh
 capsid browser run buyer --code 'await page.locator("input[name=email]").fill("ana@example.com")'
@@ -80,9 +123,20 @@ If the output of a later `run` contains the password, Capsid prints `[PASSWORD]`
 
 ### Sign in with a one-time code
 
-Sites that ask for a code from an authenticator app show a QR code once, when you set it up.
-Store the address in that QR code, which starts with `otpauth://totp/`, as a second secret, and add `--secret CODE=shop-code@shop.example.com`.
-`capsid browser fill buyer 'input[name=code]' CODE` then types the current code.
+Sites that ask for a code from an authenticator app show a QR code once, when you set it up, and most show its key as text too.
+Store an address with that key, in place of `KEY`, as a second secret.
+It's the same address that the QR code has:
+
+```sh
+printf '%s' 'otpauth://totp/Shop:ana?secret=KEY' | capsid secret put shop-code
+```
+
+Start the browser with `--secret CODE=shop-code@shop.example.com` beside the option for the password.
+This then types the current code:
+
+```sh
+capsid browser fill buyer 'input[name=code]' CODE
+```
 
 ### What this protects, and what it doesn't
 
@@ -94,7 +148,7 @@ If that matters, sign in on the screen yourself, and limit the hosts that the br
 
 By default, a browser reaches the whole public internet.
 Most sites load files from several hosts, and a page can look broken if the browser can't reach one of them.
-Print the hosts that a page asks for:
+This code opens a page and prints the hosts that it asks for:
 
 ```sh
 capsid browser run buyer --code '
@@ -105,7 +159,8 @@ capsid browser run buyer --code '
 '
 ```
 
-Start the browser again with only the hosts that the site needs:
+Start the browser again with only the hosts that the site needs.
+An agent that a page talks into something can then send what it read only to these:
 
 ```sh
 capsid stop buyer && capsid rm buyer
@@ -118,12 +173,19 @@ capsid browser start buyer https://shop.example.com \
 ## Clean up
 
 ```sh
-capsid stop buyer && capsid rm buyer
-capsid volume rm shopping --yes
+for browser in buyer buyer-a buyer-b; do
+  capsid stop $browser && capsid rm $browser
+done
+for volume in shopping buyer-a-shopping buyer-b-shopping; do
+  capsid volume rm $volume --yes
+done
 capsid secret rm shop-password
+capsid secret rm shop-code
+capsid image rm browser --yes
+rm buyer.png
 ```
 
-If you stored `shop-code`, remove it with `capsid secret rm shop-code`.
+Leave out what you didn't make, and keep the image if you want to start other browsers.
 
 ## Next
 

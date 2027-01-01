@@ -1,16 +1,25 @@
 ---
 title: Build a Kubernetes-style operator in Python
-description: Reconcile the objects of a kind with a Python service in an image of your own, with a standby replica that takes over.
+description: Define a custom resource and write its reconcile loop in Python, as a service with a standby replica that takes over, without a Kubernetes cluster.
 ---
 
-In this guide, a Python service handles the objects of a kind named `parcel`: it works out the postage of each parcel and writes it to the object's status.
-Use a service instead of a [script](/docs/guides/build-an-operator) when the operator needs a language, a library, or a tool that scripts don't have.
+In Kubernetes, a custom resource describes something that you want, and an operator makes the cluster match it.
+Capsid has the same: you declare a [kind](/docs/concepts/kinds), somebody creates objects of it, and your code does what each object asks for and writes back a status.
+
+In this guide, the operator is a Python program, and the kind is named `parcel`.
+For each parcel, the operator works out the postage from the weight and writes it to the object's status.
+It starts nothing, so you see only the parts that every operator has.
+At the end, you give it the right to deploy jobs for its objects.
+
+Use a Python service when the operator needs a library or a tool of its own.
+If a few lines of JavaScript do, [a script](/docs/guides/build-an-operator) needs no image.
 
 ## Before you start
 
-You need a host with 4 GiB of memory and 20 GiB of disk to spare while [`capsid build`](/docs/guides/build-an-image-from-a-dockerfile) makes the image.
+You need a [host with Capsid](/docs/installation), or a cluster, with 4 GiB of memory and 40 GiB of disk to spare while `capsid build` makes the image.
 
-Create a project for the operator and one below it that uses the kind:
+A [project](/docs/concepts/projects) is a space with its own sandboxes, names, and access, and it can have others below it.
+Create one for the operator and one below it that uses the kind:
 
 ```sh
 capsid project create depot
@@ -19,7 +28,7 @@ capsid project create depot/east
 
 ## Write the operator
 
-The [Python SDK](/docs/reference/python-in-a-sandbox#operators) runs the loop: it asks for the objects that changed, calls your function for each, and writes back what the function set.
+The [Python SDK](/docs/reference/python-in-a-sandbox#operators), `capsidpy`, runs the loop: it asks for the objects that changed, calls your function for each, and writes back what the function set:
 
 ```python title="parcel-operator/main.py"
 import capsidpy
@@ -39,8 +48,13 @@ def reconcile(parcel, ctx):
 capsidpy.operator("parcel", reconcile)
 ```
 
-`reconcile` gets the whole object each time.
-`ctx.finalize` holds the object's removal until `ctx.release`, so that the operator can clean up first.
+`reconcile` gets the whole object each time, and not what changed.
+It can run again for an object that it has handled already, for example after a restart, so the same object has to lead to the same result.
+
+- `ctx.finalize` holds the object's removal until `ctx.release`, so that the operator can clean up first.
+  Without it, an object could be gone before the operator has removed what it made for it.
+- `observed_generation` tells readers of the status which version of the object it's for.
+  The object's `generation` rises with each change of its spec.
 
 The SDK writes the status and the finalizers after the function returns.
 If it raises an exception, nothing is written, and it runs again after 1 second, then 2, doubling up to 5 minutes.
@@ -61,9 +75,12 @@ CMD ["python3", "/app/main.py"]
 capsid --project depot build parcel-operator -t parcel-operator --egress public
 ```
 
+`capsid build` builds the Dockerfile in a sandbox, and `--egress public` lets `pip` download the SDK there.
 The image becomes one of the project `depot`, so you need no registry.
 
 ## Deploy it as a service
+
+A [service](/docs/concepts/workloads#services) is a program that Capsid keeps running, with a number of replicas, which are running instances of it:
 
 ```toml title="parcel-operator.toml"
 name = "parcel-operator"
@@ -106,7 +123,9 @@ properties.grams = { type = "integer", minimum = 1 }
 capsid --project depot kind deploy parcel.toml
 ```
 
-The workload has to exist before you deploy the kind.
+`workload` names the service that handles the objects, and it has to exist before you deploy the kind.
+`depot` and every project below it can now create `parcel` objects.
+Capsid refuses one that doesn't match the schema, which is JSON Schema, before the operator sees it.
 
 ## Create an object
 
@@ -134,7 +153,8 @@ A tenant can create objects with a token that allows nothing else, as in [Build 
 
 ## Let the operator deploy jobs
 
-The operator needs no grant to write the status and the finalizers of its kind's objects, and it can't do anything else.
+An operator usually starts something for its objects.
+This one needs no grant to write the status and the finalizers of its kind's objects, and it can't do anything else.
 To let it deploy jobs, grant its workload a role with only that:
 
 ```sh
@@ -143,6 +163,7 @@ capsid --project depot access grant parcel-jobs --to workload/parcel-operator
 ```
 
 Its sandboxes then use the role through the [project API](/docs/reference/guest-api#the-project-api).
+In Python, `capsidpy.Cli().client()` is a client for it: `client.call("GET", "/workloads")` returns the project's workloads.
 Every process in them can do the same, so grant only what the operator needs.
 
 A service can't make an object the [owner](/docs/reference/kinds#owners) of what it creates, as a script can.

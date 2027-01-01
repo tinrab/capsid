@@ -1,20 +1,20 @@
 ---
 title: Deploy a JavaScript function that answers HTTP requests
-description: Deploy a JavaScript handler for HTTP requests and a cron schedule, call it through a route, update it, and size the host that runs it.
+description: Run JavaScript that answers HTTP requests and cron schedules on your own server, as on Cloudflare Workers, with secrets, storage, and rollback.
 ---
 
-In this guide, you deploy a [script](/docs/concepts/scripts): a small JavaScript program that answers HTTP requests and runs on a schedule.
-You call it through an edge, read its logs, and change it without a restart.
+In this guide, you deploy a small JavaScript program to your own Linux host, where it answers HTTP requests and runs every five minutes.
+You give it a host name with an API key, a secret, and a place for files, and change it while it serves.
+
+Capsid calls such a program a [script](/docs/concepts/scripts).
+It exports functions that are called for each request, like a Worker on Cloudflare, so there's no server to write and no image to build.
+Scripts share one VM, where V8, the JavaScript engine of Chrome, keeps them apart, so each one starts in milliseconds and uses little memory.
+V8 isn't Node.js: a script has Web APIs such as `fetch`, but no files on disk and no Node.js modules.
 
 ## Before you start
 
-You need a daemon, and for the route a daemon with an [edge](/docs/concepts/routes).
-If yours has none, start one on the host.
-`capsid install` [replaces the daemon's flags](/docs/guides/change-the-daemons-flags), so repeat the ones you use:
-
-```sh
-sudo capsid install --edge 127.0.0.1:8000
-```
+You need a Linux host with [Capsid](/docs/installation).
+Run the commands there in a root shell, which `sudo -i` opens.
 
 ## Write the script
 
@@ -56,9 +56,9 @@ export default {
 };
 ```
 
-`fetch` answers requests, and `scheduled` runs every five minutes, in UTC.
-A script can import its own files.
-Bundle packages from npm into your files before you deploy.
+`fetch` answers requests, and `scheduled` runs at the times in `crons`, here every five minutes, in UTC.
+What `[vars]` names is in `env`, and `[limits]` ends a request that computes for more than a second.
+A script can import its own files, such as `languages.json`.
 
 ## Deploy and call it
 
@@ -71,11 +71,23 @@ capsid script fetch greetings '/?name=Ana'
 { "message": "Hello, Ana!" }
 ```
 
-`capsid script fetch` calls the script through the Capsid API, so it works without a route.
+`capsid script fetch` calls the script through Capsid itself, which is handy for a test.
 
-The first deploy also starts the project's [script host](#the-script-host), which can take a minute.
+The first deploy also starts the [script host](#the-script-host), the VM in which your scripts run, which can take a minute.
 
-For clients outside Capsid, create a route and a key:
+## Give it an address
+
+Other clients come in through an **edge**, a part of Capsid's daemon that accepts HTTP requests and is off at first.
+Turn it on for this host:
+
+```sh
+capsid install --edge 127.0.0.1:8000
+```
+
+`capsid install` replaces the daemon's flags, so [repeat the ones you use](/docs/guides/change-the-daemons-flags).
+
+A [route](/docs/concepts/routes) tells the edge where to send the requests for a host name.
+Create one, and a key for those who may use it:
 
 ```sh
 capsid route put greetings --script greetings
@@ -83,7 +95,9 @@ capsid route inspect greetings
 capsid key create greetings-client --route greetings
 ```
 
-`route inspect` shows the address in `url`, here `http://greetings.localhost:8000`.
+`route inspect` shows the address in `url`, here `http://greetings.localhost:8000`, which works only on this machine.
+For a name on the internet, add `--host greetings.example.com` to `route put`, and let the edge [serve HTTPS](/docs/guides/serve-routes-over-https).
+
 `key create` prints the key in `secret`, and only this once:
 
 ```sh
@@ -124,7 +138,7 @@ Add `--follow` to keep reading.
 
 ## Update and roll back
 
-Change a file and deploy the folder again.
+To change the script, edit a file and deploy the folder again.
 The script host loads the new version within a second, without a restart.
 If the version doesn't load, the deploy fails and the old one stays active.
 
@@ -138,13 +152,31 @@ capsid script rollback greetings
 
 To move a version to another project or cluster, [push it to a registry](/docs/reference/script#registries) and deploy it from there.
 
-## Use a secret
+## Use packages from npm, and TypeScript
+
+A script can't import a package by its name, and the script host doesn't run TypeScript.
+Let a bundler such as esbuild put your code and its packages into one file first.
+With the code in `src/index.ts`, outside the folder that you deploy, and a package such as `zod`, the commands are:
 
 ```sh
-printf '%s' 'TOKEN' | capsid secret put greetings-token
+npm install zod
+npx esbuild src/index.ts --bundle --format=esm --outfile=greetings/index.js
+capsid script deploy greetings
 ```
 
-Put your token in the place of `TOKEN`.
+Packages that need Node.js's own modules, such as `fs`, don't work.
+`@capsidjs/script` has the types of `env` and the handlers, as [TypeScript types for scripts](/docs/reference/typescript-scripts) shows.
+
+## Use a secret
+
+A token for another service doesn't belong in `script.toml` or the code.
+Store it as a [secret](/docs/concepts/secrets-and-identity), which Capsid keeps encrypted:
+
+```sh
+read -rsp 'Token: ' TOKEN
+printf '%s' "$TOKEN" | capsid secret put greetings-token
+```
+
 Then add this to the end of `greetings/script.toml`:
 
 ```toml
@@ -152,12 +184,22 @@ Then add this to the end of `greetings/script.toml`:
 API_TOKEN = "greetings-token"
 ```
 
-After the next deploy, the handlers find it in `env.API_TOKEN`.
+After the next deploy, the handlers find it in `env.API_TOKEN`:
+
+```js
+const answer = await fetch('https://api.example.com/names', {
+  headers: { authorization: `Bearer ${env.API_TOKEN}` },
+});
+```
+
+Requests to other servers fail until you [allow them for the script host](#the-script-host).
+
 When you store a new value under the same name, new requests get it within seconds.
 
 ## Keep files in a bucket
 
-A script reads and writes the [buckets](/docs/concepts/buckets) that its `script.toml` names:
+What a script has in memory can be gone at the next request, so it needs another place for what should last.
+A [bucket](/docs/concepts/buckets) stores files under a key:
 
 ```sh
 capsid bucket create greeting-cards
@@ -170,9 +212,27 @@ Add this to the end of `greetings/script.toml`:
 CARDS = "greeting-cards"
 ```
 
+In `greetings/index.js`, write each greeting into the bucket, in place of the last line of `fetch`:
+
 ```js
-await env.CARDS.put('ana.txt', 'Hola, Ana!');
-const card = await env.CARDS.get('ana.txt');
+const message = `${greeting}, ${name}!`;
+await env.CARDS.put(`${name}.txt`, message);
+return Response.json({ message });
+```
+
+Deploy the script, call it, and read the file:
+
+```sh
+capsid script deploy greetings
+capsid script fetch greetings '/?name=Ana'
+capsid bucket object get greeting-cards Ana.txt
+```
+
+The last command prints `Hello, Ana!`.
+In a script, `get` reads it again, and returns `null` if there's no such file:
+
+```js
+const card = await env.CARDS.get('Ana.txt');
 const text = card ? await card.text() : null;
 ```
 
@@ -181,7 +241,8 @@ They work without network access, because the script host reaches buckets throug
 
 ## Stream an answer
 
-A script can send its answer in pieces, such as server-sent events:
+A script can send its answer in pieces, such as server-sent events.
+This one sends a number each second:
 
 ```js
 export default {
@@ -198,7 +259,7 @@ export default {
 };
 ```
 
-`capsid script fetch` prints each piece when it arrives.
+If you deploy it as `greetings/index.js`, `capsid script fetch greetings /` prints each piece when it arrives.
 If the client disconnects, the stream is cancelled, and the generator stops at its `yield`.
 
 A stream may take 10 minutes, unless you change [`stream_ms`](/docs/reference/script#limits).
@@ -208,7 +269,8 @@ To pass on another server's answer, return its response with `return fetch(url)`
 
 ## The script host
 
-All scripts of a project run in its **script host**, a service that Capsid starts with the first script and removes with the last.
+All your scripts run in one **script host**, a [service](/docs/concepts/workloads#services) in a VM that Capsid starts with the first script and removes with the last.
+If you divide your host into [projects](/docs/concepts/projects), for teams or customers, each project has a script host of its own.
 You can't change it with `capsid workload`, but you can change its size and its network access:
 
 ```sh
@@ -216,24 +278,24 @@ capsid script host
 capsid script host --replicas 2 --max-replicas 6
 ```
 
-The first command shows the settings and the replicas.
-With the second, the host has 2 replicas and grows up to 6 while edge requests or CPU use are high.
+The first command shows the settings and the **replicas**, which are its VMs.
+With the second, the script host has 2 replicas and grows up to 6 while edge requests or CPU use are high.
 
-The host has no network access at first, so `fetch` in a script fails.
+The script host has no network access at first, so `fetch` in a script fails.
 This allows public addresses, for all scripts of the project:
 
 ```sh
 capsid script host --egress public
 ```
 
-To allow only some addresses, use an [egress policy](/docs/guides/restrict-outbound-traffic) with `--egress-policy NAME`.
+To allow only some host names, use an [egress policy](/docs/guides/restrict-outbound-traffic) with `--egress-policy NAME`.
 
 The reference lists [the other settings and their defaults](/docs/reference/script#the-script-host).
 
 ## Limit what scripts use
 
 `[limits]` in `script.toml` limits one script.
-To limit all scripts of a customer's project, set a ceiling and a default in its [profile](/docs/concepts/profiles):
+If your customers write scripts, give each a [project](/docs/concepts/projects), and set a ceiling and a default in its [profile](/docs/concepts/profiles), which limits everything in a project:
 
 ```sh
 capsid profile put small-scripts --ceiling script_cpu_ms=50 --default script_cpu_ms=10
@@ -258,7 +320,8 @@ capsid profile rm small-scripts
 capsid script host --replicas 1 --max-replicas 1 --egress none
 ```
 
-The last command matters because a project keeps the host's settings for its next script.
+The last command matters because Capsid keeps the script host's settings for your next script.
+If you added the edge only for this guide, run `capsid install` with [the daemon's other flags](/docs/guides/change-the-daemons-flags) and without `--edge`.
 
 ## Next
 

@@ -3,28 +3,52 @@ title: Download a report from a website every morning
 description: Run a browser on a schedule with the sign-in that you made once, store the file it downloads in a bucket, and renew the sign-in when it ends.
 ---
 
-In this guide, a job opens a website every morning at six with the sign-in that you saved, clicks a download link, and stores the file in a bucket.
-Nothing of yours has to be running at that time, and no model takes part.
+In this guide, a program opens a website every morning at six, clicks a download link, and stores the file.
+It uses the sign-in that you made once, by hand, in the same browser.
+Nothing of yours has to be running at that time, and no AI model takes part.
+
+The browser is a Chromium in a sandbox, which is a small VM.
+Capsid, which runs on a Linux host of yours, starts the sandbox on a schedule and removes it after the download.
+The sign-in is on a disk that outlives the sandbox, and the files go to a bucket, a store for files that other programs can read.
 
 `billing.example.com` stands for the site, which has a page of reports with a link named "Download CSV".
 
 ## Before you start
 
-- The image of [the browser](/docs/guides/run-a-browser-for-an-agent#build-the-image), from `capsid browser build`.
-- 2 GiB of free memory on the host while the job runs.
+- A [host with Capsid](/docs/installation) that has KVM, or [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) and a daemon that runs as root.
+- The `capsid` command, there or [on your machine](/docs/guides/use-capsid-from-another-machine).
+- 40 GiB of free disk on the host to build the browser's image, and 2 GiB of free memory while the job runs.
 - An account on a site that keeps you signed in after the browser quits.
 
+## Build the browser's image
+
+An [image](/docs/concepts/images) is the files that a sandbox starts with.
+This command builds one named `browser`, with Chromium from Debian, a screen, and Playwright:
+
+```sh
+capsid browser build
+```
+
+It takes about 5 minutes.
+If `capsid image ls` lists `browser` already, skip it, and build it again every few weeks to get a newer Chromium.
+
 ## Sign in once
+
+Start a browser, and open its screen:
 
 ```sh
 capsid browser start billing https://billing.example.com/sign-in --profile billing
 capsid screen billing
 ```
 
-Sign in on the screen, and press Ctrl+C in the terminal afterwards.
-If the page has a box such as "Stay signed in", tick it, since the [profile](/docs/reference/browser#profiles) keeps only cookies with an expiry date.
+`--profile` stores Chromium's profile, which has its cookies, on a [volume](/docs/concepts/storage#volumes) named `billing`.
+A volume is a disk that outlives the sandbox.
 
-While the browser runs, try the steps of the job on it:
+Sign in on the screen, and press Ctrl+C in the terminal afterwards.
+If the page has a box such as "Stay signed in", tick it, since a profile keeps only [cookies with an expiry date](/docs/reference/browser#profiles).
+
+While the browser runs, try the steps of the job on it.
+The code is [Playwright](https://playwright.dev/docs/api/class-page), a library that controls browsers:
 
 ```sh
 capsid browser run billing --code '
@@ -43,9 +67,14 @@ capsid stop billing && capsid rm billing
 
 ## Write the job
 
+Create the [bucket](/docs/concepts/buckets) for the files:
+
 ```sh
 capsid bucket create usage
 ```
+
+A [job](/docs/concepts/jobs) is a program that runs to its end, here at a time that you set.
+This file, its **manifest**, has the program and everything that it needs:
 
 ```toml title="usage-report.toml"
 name = "usage-report"
@@ -115,9 +144,14 @@ max_attempts = 3
 backoff_ms = 60000
 ```
 
-The browser runs beside the program as a [sidecar](/docs/reference/manifest#init-steps-and-sidecars), and mounts the profile.
-The program connects to it on port 9222 and has all of [Playwright](https://playwright.dev/docs/api/class-page).
-It writes to the bucket through the [guest API](/docs/reference/guest-api-buckets), which needs no credentials in the file.
+The browser runs beside the program as a [sidecar](/docs/reference/manifest#init-steps-and-sidecars), a second program in the same sandbox.
+`[[mounts]]` gives it the volume with your sign-in.
+The program connects to the browser on port 9222.
+
+The address `127.0.0.1:7377` is the [guest API](/docs/reference/guest-api-buckets), through which a program in a sandbox talks to Capsid.
+It knows which sandbox asks, and `[[buckets]]` lets this one write to `usage`, so the file has no password for the bucket.
+
+`schedule` has the five fields of cron: minute, hour, day of the month, month, and day of the week.
 
 The program has to run as the user `browser`, as Chromium does.
 Otherwise Chromium can't write to the directory that Playwright makes for the download.
@@ -195,8 +229,11 @@ capsid workload retry usage-report
 capsid workload rm usage-report
 capsid volume rm billing --yes
 capsid bucket rm usage --yes
+capsid image rm browser --yes
 rm usage-report.toml
 ```
+
+Keep the image if you want to start other browsers.
 
 ## Next
 

@@ -1,18 +1,24 @@
 ---
 title: Require several people to unlock Capsid after a restart
-description: Split the key that opens Capsid's secrets among people, remove the seal file, and open the keyring after a restart.
+description: Split the key to Capsid's secrets with Shamir's secret sharing, so that no disk has it, and let three of five people unseal it after a restart.
 ---
 
-In this guide, you replace the seal file of a host with key shares.
-Five people each hold a share, and after a restart it takes three of them to open Capsid's [keyring](/docs/concepts/secrets-and-identity#the-keyring), which protects secrets, volumes, and checkpoints.
-Someone who copies the host's disk can't open it.
+Capsid encrypts the secrets that it stores, and the volumes and checkpoints of VMs.
+The keys for them are in its [keyring](/docs/concepts/secrets-and-identity#the-keyring), and after the installation, a file on the host's own disk opens that: the **seal file**.
+So someone who copies the disk has the secrets too.
+
+In this guide, you replace the file with key shares, which are made with Shamir's secret sharing.
+Five people each hold a share, and after a restart it takes three of them to open the keyring, as with the unseal keys of HashiCorp Vault.
+Two of them together can't open it, two shares can get lost, and a copy of the disk has no secrets that anybody can read.
+Other data isn't encrypted by Capsid, such as images and the objects of buckets, so [use disk encryption](/docs/architecture/security#what-is-encrypted) for those.
 
 The price is that a restart needs people.
 Until three of them have entered their shares, nothing that needs a key from the keyring starts.
 
 ## Before you start
 
-- You need root on a controller that was set up with [`capsid install`](/docs/installation).
+- You need root on a host that was set up with [`capsid install`](/docs/installation).
+  In a cluster, that's a controller, one of the hosts that decide what runs where.
 - You need a private way to give each person their share, such as a password manager.
 - With several controllers, start while all of them run, and enter every command on the same one.
 
@@ -64,7 +70,7 @@ The seal file still opens the keyring too, so a restart doesn't need the shares 
 ## Test the shares
 
 Before you remove the file, make sure that three shares open what this controller stores.
-Save a snapshot:
+Save a snapshot, which is an encrypted copy of the controller's records:
 
 ```sh
 sudo capsid cluster snapshot save /root/shares-test.snapshot
