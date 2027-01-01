@@ -3,7 +3,8 @@
 Every mistake is one that databases have had. It replaces text that occurs once
 in the example or in what it uses of its SDK, so a change to either that the
 mistake doesn't fit anymore stops the suite. `BUGS` are of the store in `kv.ts`,
-and `SEARCH_BUGS` of the index in `search.py`, which follows it.
+`SEARCH_BUGS` of the index in `search.py`, which follows it, and `QUORUM_BUGS` of
+the store without a leader in `quorum.py`.
 """
 
 import dataclasses
@@ -18,6 +19,8 @@ REPLICA = "replica.js"
 
 SEARCH = "search.py"
 READER = "reader.py"
+
+QUORUM = "quorum.py"
 
 EXAMPLES = REPO / "examples/databases"
 TYPESCRIPT_SDK = REPO / "sdk/typescript/sdk"
@@ -229,6 +232,31 @@ SEARCH_BUGS = [
 ]
 
 
+QUORUM_BUGS = [
+    Bug(
+        "a-read-leaves-the-older-copy",
+        QUORUM,
+        {
+            '        ask("put", key=key, version=newest["version"], value=newest["value"])': (
+                "        pass"
+            )
+        },
+    ),
+    Bug(
+        "answers-from-an-empty-disk",
+        QUORUM,
+        {'        fill(VOLUME["replaced"])': "        pass"},
+    ),
+]
+
+# Only a power cut shows this one, which the simulator doesn't have.
+UNSYNCED = Bug(
+    "answers-before-the-sync",
+    QUORUM,
+    {"PRAGMA synchronous = full": "PRAGMA synchronous = normal"},
+)
+
+
 def write(directory: Path, bug: Bug | None = None) -> Path:
     """Writes the store with its SDK beside it, and returns the program."""
     sdk = directory / "node_modules/@capsidjs/sdk"
@@ -237,11 +265,11 @@ def write(directory: Path, bug: Bug | None = None) -> Path:
     return _plant(directory / STORE, sdk / "dist/guest", bug)
 
 
-def write_search(directory: Path, bug: Bug | None = None) -> Path:
-    """Writes the search index with its SDK beside it, and returns the program."""
+def write_python(directory: Path, name: str, bug: Bug | None = None) -> Path:
+    """Writes an example in Python with its SDK beside it, and returns the program."""
     sdk = directory / "capsidpy"
     shutil.copytree(PYTHON_SDK, sdk, ignore=shutil.ignore_patterns("__pycache__"))
-    return _plant(directory / SEARCH, sdk, bug)
+    return _plant(directory / name, sdk, bug)
 
 
 def _plant(program: Path, sdk: Path, bug: Bug | None) -> Path:

@@ -80,9 +80,11 @@ If you run untrusted code next to your own in one sandbox, the untrusted code ca
 | `volumes`                        | The volumes it mounts, each with `path`, `read_only`, and `replaced`                          |
 | `children`                       | Its budget for child sandboxes, or `null`                                                     |
 
-`replaced` is `true` for a volume that took the place of another one, whose data is gone, as [`rebuild`](/docs/reference/manifest#volumes-that-start-empty) allows.
-It stays `true` for as long as the volume exists, so write a file when your data is complete, and look for that file first.
-If it's missing, `replaced` says whether to copy the data from other replicas or to begin with none.
+`replaced` is how many volumes the replica had at this path before, whose data is gone, as [`rebuild`](/docs/reference/manifest#volumes-that-start-empty) allows.
+It's 0 for the first one, and doesn't change while the volume exists.
+So write a file when your data is complete, and look for that file first.
+If it's missing, `replaced` says whether to begin with no data or to copy it from other replicas.
+They can use the number to [tell the new volume from the one before](/docs/guides/build-a-database-without-a-leader#when-a-disk-is-lost).
 
 An audience has 1 to 256 bytes.
 A token or a certificate lasts 15 minutes by default.

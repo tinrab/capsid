@@ -12,7 +12,7 @@ use std::{
     net::{Ipv4Addr, SocketAddr},
     num::{NonZeroU8, NonZeroU16},
     os::unix::net::SocketAddr as UnixAddress,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
@@ -64,6 +64,10 @@ pub struct Program {
     // and for this machine.
     pub port: Option<NonZeroU16>,
 
+    // A directory of this machine in whose place each replica finds a volume of its
+    // own, which may start empty.
+    pub volume: Option<PathBuf>,
+
     // The directory that gets what each replica prints, in `NAME.log`, instead
     // of standard error.
     pub logs: Option<PathBuf>,
@@ -105,6 +109,20 @@ impl Options {
         (0..self.replicas.get()).map(|ordinal| format!("{}-{ordinal}", self.name))
     }
 
+    fn volume(&self) -> Option<&Path> {
+        self.program.as_ref()?.volume.as_deref()
+    }
+
+    fn check_volume(&self) -> Result<()> {
+        match self.volume() {
+            Some(path) if !path.is_absolute() || !path.is_dir() => Err(Error::invalid(format!(
+                "{} has to be the absolute path of a directory of this machine; each replica finds its volume there instead",
+                path.display()
+            ))),
+            _ => Ok(()),
+        }
+    }
+
     // The path of a socket has little room, which a deep directory takes up.
     fn check_paths(&self) -> Result<()> {
         let last = format!("{}-{}", self.name, self.replicas);
@@ -133,6 +151,7 @@ pub async fn serve(
     stop: CancellationToken,
 ) -> Result<()> {
     options.check_paths()?;
+    options.check_volume()?;
     let directory = &options.directory;
     files::private_directory(directory)?;
     if fs::read_dir(directory)?.next().is_some() {

@@ -150,7 +150,7 @@ impl ControllerStore {
         ordinal: u16,
     ) -> Result<ClaimVolumes> {
         let mut mounts = Vec::new();
-        let mut replaced = BTreeSet::new();
+        let mut replaced = BTreeMap::new();
         let mut existing = Vec::new();
         let mut missing = false;
         for (owner, claim) in template.claims(ordinal) {
@@ -184,8 +184,8 @@ impl ControllerStore {
                 return Ok(ClaimVolumes::Waiting(reason));
             }
 
-            if volume.replaced {
-                replaced.insert(claim.path.clone());
+            if volume.replaced > 0 {
+                replaced.insert(claim.path.clone(), volume.replaced);
             }
 
             mounts.push(VolumeMount {
@@ -242,15 +242,24 @@ impl ControllerStore {
                     now,
                     |connection, volume| {
                         let mut workload = find(connection, workload.id)?;
-                        if workload.claimed.entry(name).or_default().insert(ordinal) {
-                            return update_workload(connection, &workload, now);
+                        let had = workload
+                            .claimed
+                            .entry(name)
+                            .or_default()
+                            .entry(ordinal)
+                            .or_default();
+                        let replaced = *had;
+                        *had += 1;
+                        update_workload(connection, &workload, now)?;
+                        if replaced == 0 {
+                            return Ok(());
                         }
 
-                        let replaced = Volume {
-                            replaced: true,
+                        let volume = Volume {
+                            replaced,
                             ..volume.clone()
                         };
-                        update_volume(connection, &replaced, now)
+                        update_volume(connection, &volume, now)
                     },
                 )?;
             }

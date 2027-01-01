@@ -147,6 +147,19 @@ pub(crate) enum Command {
     },
 
     #[command(
+        about = "Kill a replica's attempt, and start the replica with empty volumes, as after the loss of its worker"
+    )]
+    LoseVolumes {
+        #[arg(
+            help = "One replica as workload/NAME/ORDINAL, whose volume claims have `rebuild = true`"
+        )]
+        instance: Target,
+
+        #[command(flatten)]
+        lasting: Lasting,
+    },
+
+    #[command(
         about = "Give a ledger's shard a new generation with another of its replicas sequencing"
     )]
     LedgerMove {
@@ -286,6 +299,7 @@ fn kind(fault: &Fault) -> &'static str {
         Kind::DiskFail { .. } => "disk-fail",
         Kind::DiskFull { .. } => "disk-full",
         Kind::LoseWrites { .. } => "lose-writes",
+        Kind::LoseVolumes { .. } => "lose-volumes",
         Kind::LedgerMove { .. } => "ledger-move",
         Kind::LedgerReplica { .. } => "ledger-replica",
     }
@@ -363,6 +377,10 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::LoseWrites { instance, lasting } => {
             let kind = Kind::LoseWrites { instance };
+            create(client, kind, lasting.duration, lasting.request, output).await?;
+        }
+        Command::LoseVolumes { instance, lasting } => {
+            let kind = Kind::LoseVolumes { instance };
             create(client, kind, lasting.duration, lasting.request, output).await?;
         }
         Command::LedgerMove {

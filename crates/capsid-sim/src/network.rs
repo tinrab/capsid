@@ -197,7 +197,14 @@ impl Calls {
 // time.
 fn expected(carried: Result<()>) -> Result<()> {
     match carried {
-        Err(error) if matches!(error.category(), Category::Busy | Category::NotFound) => Ok(()),
+        Err(error)
+            if matches!(
+                error.category(),
+                Category::Busy | Category::NotFound | Category::TimedOut
+            ) =>
+        {
+            Ok(())
+        }
         carried => carried,
     }
 }

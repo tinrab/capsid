@@ -29,6 +29,11 @@ const IMAGE: &str = "sim";
 // The network of the service, if it has a port.
 const NETWORK: &str = "sim";
 
+const VOLUME: &str = "data";
+
+// Nothing enforces it.
+const VOLUME_MIB: u64 = 1_024;
+
 const RETRY_INTERVAL: Duration = Duration::from_millis(20);
 
 pub(crate) fn add_image(authority: &Authority, options: &Options) -> Result<()> {
@@ -142,6 +147,12 @@ fn service(options: &Options) -> Result<workload::Spec> {
     });
     if let Some(program) = &options.program {
         spec["argv"] = json!(program.argv);
+    }
+
+    if let Some(path) = options.volume() {
+        spec["volumes"] = json!({
+            VOLUME: { "path": path, "size_mib": VOLUME_MIB, "rebuild": true },
+        });
     }
 
     if let Some(service) = options.service()? {

@@ -8,6 +8,7 @@ use capsid_fault as fault;
 use capsid_host::StateRoot;
 use capsid_model::{
     DesiredState, Instance, ObservedState, RequestId,
+    fault::{InstanceAction, InstanceFault},
     restart::{Control, Decision, Phase, Plan, RESET_AFTER_MS, Waiting, decision, delay_ms},
     time::UnixMillis,
 };
@@ -37,6 +38,15 @@ pub fn poll(context: &mut Context<'_>, sweep: bool) -> Result<()> {
         }
 
         if context.store.resumes_saved(instance)? {
+            continue;
+        }
+
+        // Another replica takes its place.
+        if let Some(InstanceFault {
+            action: InstanceAction::LoseVolumes { .. },
+            ..
+        }) = instance.fault
+        {
             continue;
         }
 

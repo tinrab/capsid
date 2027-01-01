@@ -7,7 +7,7 @@ use capsid_model::{
     api::route,
     fault::{self, Fault},
     ledger::{Claimed, ShardStatus, Tail, Writer},
-    workload::Inspection,
+    workload::{Inspection, State},
 };
 use capsid_protocol::RequestId;
 use tokio::time;
@@ -47,7 +47,7 @@ impl Api<'_> {
         }
     }
 
-    // The instances of the workload's replicas, by their numbers.
+    // The instances of the workload's replicas that serve, by their numbers.
     pub(crate) async fn replicas(&self, workload: &Name) -> Result<Vec<(u16, Instance)>> {
         let path = route::workload(workload);
         let inspection: Inspection = self
@@ -56,6 +56,7 @@ impl Api<'_> {
         Ok(inspection
             .replicas
             .into_iter()
+            .filter(|entry| matches!(entry.replica.state, State::Bound { .. }))
             .filter_map(|entry| Some((entry.replica.ordinal, entry.instance?)))
             .collect())
     }

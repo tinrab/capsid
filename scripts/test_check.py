@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Test the kv store of `examples/databases` with `capsid check sim`, which needs no VM.
+"""Test the databases of `examples/databases` with `capsid check`, which needs no VM.
 
-The store keeps its promises under the faults of two seeds, while its replicas
+The kv store keeps its promises under the faults of two seeds, while its replicas
 are killed after a trim, while its holder is cut off and killed again and again,
-and while its shards are split. The search index of the same directory follows
-the store, and has all of it after each run. Then each version in
-`planted_bugs.py`, which has one mistake, has to give a violation.
+and while its shards are split. The search index follows the store, and has all
+of it after each run. The store without a leader keeps its promises too, also
+after a replica lost its volume. Then each version in `planted_bugs.py`, which has
+one mistake, has to give a violation.
 """
 
 import concurrent.futures
@@ -87,6 +88,29 @@ INDEX_CUTS = steps(
     * 6
 )
 
+# Each time, a few writes to the store without a leader reach one replica only.
+FLICKERS = [
+    {
+        "quiet_ms": 300,
+        "kind": "partition",
+        "target": str(n % 3),
+        "duration_ms": 300,
+    }
+    for n in range(60)
+]
+
+# One replica misses writes, and then another one loses them.
+LOSSES = steps(
+    *(
+        step
+        for n in range(6)
+        for step in (
+            {"kind": "partition", "target": str(n % 3), "duration_ms": 3000},
+            {"kind": "lose_volumes", "target": str((n + 1) % 3)},
+        )
+    )
+)
+
 # What finds a mistake; the faults of a few seeds find the others.
 FOUND_BY = {
     "a-retry-is-a-new-request": LOST,
@@ -100,6 +124,8 @@ FOUND_BY = {
     "forwards-a-write-again": CUTS,
     "the-position-before-the-entries": INDEX_KILLS,
     "reads-the-halves-before-the-whole": INDEX_CUTS,
+    "a-read-leaves-the-older-copy": FLICKERS,
+    "answers-from-an-empty-disk": LOSSES,
 }
 
 # The search index beside the store, as a process of this machine.
@@ -159,7 +185,7 @@ def main():
 
         def check_index(name, bug, chosen, seeds):
             """Checks one version of the search index beside the store."""
-            index = planted_bugs.write_search(report.root / name, bug)
+            index = planted_bugs.write_python(report.root / name, "search.py", bug)
             file = report.root / name / "index/index.sqlite"
             argv = ["env", f"SEARCH_FILE={file}", sys.executable, str(index)]
             manifest = report.root / name / "search.toml"
@@ -178,6 +204,17 @@ def main():
                     *("check", "run", "kv:8080", "--follower", "search:8080"),
                 )
 
+        def check_quorum(name, bug, chosen, seeds):
+            """Checks one version of the store without a leader."""
+            program = planted_bugs.write_python(report.root / name, "quorum.py", bug)
+            volume = report.root / name / "volume"
+            volume.mkdir()
+            simulated = ("--name", "quorum", "--port", "8080", "--volume", volume)
+            return check(
+                *(name, chosen, seeds, "check", "sim", *simulated),
+                program=["--", sys.executable, program],
+            )
+
         versions = {
             "the-store-with-seeds": (check_store, None, None, 2),
             "the-store-with-kills": (check_store, None, KILLS, 1),
@@ -186,10 +223,14 @@ def main():
             "the-index-with-seeds": (check_index, None, None, 1),
             "the-index-with-kills": (check_index, None, INDEX_KILLS, 1),
             "the-index-with-cuts": (check_index, None, INDEX_CUTS, 1),
+            "the-quorum-with-seeds": (check_quorum, None, None, 2),
+            "the-quorum-with-flickers": (check_quorum, None, FLICKERS, 1),
+            "the-quorum-with-losses": (check_quorum, None, LOSSES, 1),
         }
         for run, bugs in (
             (check_store, planted_bugs.BUGS),
             (check_index, planted_bugs.SEARCH_BUGS),
+            (check_quorum, planted_bugs.QUORUM_BUGS),
         ):
             for bug in bugs:
                 versions[bug.name] = (run, bug, FOUND_BY.get(bug.name), 5)

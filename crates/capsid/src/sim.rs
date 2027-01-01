@@ -73,6 +73,14 @@ pub(crate) struct SimArgs {
     port: Option<NonZeroU16>,
 
     #[arg(
+        long,
+        value_name = "PATH",
+        requires = "program",
+        help = "A directory of this machine in whose place each replica finds a volume of its own, which `capsid fault lose-volumes` empties"
+    )]
+    volume: Option<PathBuf>,
+
+    #[arg(
         last = true,
         help = "What each replica runs, as a process of this machine; without it, a replica is only a socket"
     )]
@@ -131,6 +139,7 @@ pub(crate) async fn run(args: SimArgs, output: Output) -> Result<ExitCode> {
         program: (!args.program.is_empty()).then_some(Program {
             argv: args.program,
             port: args.port,
+            volume: args.volume,
             logs: None,
         }),
     };

@@ -76,6 +76,8 @@ You write more of it yourself: comparing versions, repairing a replica that miss
 With [`rebuild = true`](/docs/reference/manifest#volumes-that-start-empty), Capsid starts such a replica on another host and tells it that its volume is a new one.
 Conditions such as "only if the key is absent" need a protocol of their own, and are simpler with a ledger.
 
+[Build a database without a leader](/docs/guides/build-a-database-without-a-leader) runs such a store, and takes the disk of a replica away.
+
 ### A follower of another database
 
 A search index or a cache has nothing of its own to lose.
@@ -94,6 +96,7 @@ If the index is lost, it's built again from the ledger's snapshot and the entrie
 
 A ledger's entries are the truth in every design with a ledger, and everything else can be built from them.
 So your program never has to sync a file before it acknowledges a write.
+Without a ledger, it has to.
 
 ## What a database like TiKV would be
 
@@ -134,5 +137,6 @@ Whichever design you choose, decide what the database promises before you write 
 
 - [Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger): one shard, in memory or with SQLite
 - [Build a database that splits its data](/docs/guides/build-a-database-that-splits-its-data): many shards
+- [Build a database without a leader](/docs/guides/build-a-database-without-a-leader): three volumes, of which any two are enough
 - [Give each user or chat room its own sandbox](/docs/guides/give-each-user-a-sandbox): a durable for each key
 - [Ledgers](/docs/concepts/ledgers): entries, claims, snapshots, and shards

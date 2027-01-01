@@ -685,10 +685,10 @@ pub struct Workload {
     #[serde(default, skip_serializing_if = "is_default")]
     pub remove_volumes: bool,
 
-    // The ordinals that had a volume for a claim, so that the next one is known to
-    // take its place.
+    // How many volumes each ordinal has had for a claim, so that the next one is
+    // known to take their place.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub claimed: BTreeMap<Name, BTreeSet<u16>>,
+    pub claimed: BTreeMap<Name, BTreeMap<u16, u32>>,
 }
 
 named_enum! {

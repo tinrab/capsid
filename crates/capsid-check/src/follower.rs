@@ -36,11 +36,7 @@ impl Follower {
             .ok_or_else(|| Error::invalid(format!("{workload} has no replica to compare")))?;
         Ok(Self(Replica {
             name: workload.to_string(),
-            address: Address {
-                client: api.0.clone(),
-                instance: instance.id,
-                port: *port,
-            },
+            address: Address::new(api.0.clone(), instance.id, *port),
         }))
     }
 

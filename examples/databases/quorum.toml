@@ -1,0 +1,40 @@
+# A key-value store without a leader, whose three replicas each keep every key on
+# a volume; quorum.py describes how two of them are enough for every request.
+#
+# capsid network create quorum --service quorum:8080
+# capsid deploy quorum.toml
+# capsid exec INSTANCE -- curl -sX PUT -d hello http://quorum:8080/kv/greeting
+name = "quorum"
+kind = "service"
+image = "database-examples"
+replicas = 3
+restart = "unless_stopped"
+# A replica whose worker is lost starts again elsewhere with an empty volume.
+failover = "replace_unreachable"
+egress = "none"
+argv = ["python", "/app/quorum.py"]
+
+[volumes.data]
+path = "/data"
+size_mib = 1024
+rebuild = true
+
+[resources]
+vcpus = 1
+memory_mib = 256
+writable_mib = 64
+
+# With three workers or more: two replicas on one of them would be lost together,
+# and with them what the third one missed.
+# [placement]
+# max_per_worker = 1
+
+[readiness]
+kind = "http"
+port = 8080
+path = "/health"
+
+[private_network]
+network = "quorum"
+provide = ["quorum:8080"]
+allow = ["quorum:8080"]

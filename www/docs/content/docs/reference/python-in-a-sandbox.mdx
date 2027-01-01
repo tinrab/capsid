@@ -431,10 +431,11 @@ with Simulator(ledgers=["orders"], replicas=2) as sim:
     print(second.read().entries[0].data)
 ```
 
-`Simulator(ledgers=(), replicas=1, name="app", workers=3, handover=10.0, binary=None, program=(), port=None)` returns once the cluster answers.
+`Simulator(ledgers=(), replicas=1, name="app", workers=3, handover=10.0, binary=None, program=(), port=None, volume=None)` returns once the cluster answers.
 `handover` is how many seconds a replica that has to stop gets for its [handover](/docs/reference/manifest#disruption).
 `binary` is the `capsid` to run, by default the one in `CAPSID` or on the path.
 `program` is a command that each replica runs as a [process of your machine](/docs/reference/simulator#programs), and `port` the port it listens at.
+`volume` is a directory of your machine in whose place each replica finds a [volume of its own](/docs/reference/simulator#volumes).
 
 | Name               | Meaning                                                                                            |
 | ------------------ | -------------------------------------------------------------------------------------------------- |

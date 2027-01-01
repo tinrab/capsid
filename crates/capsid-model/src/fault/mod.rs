@@ -176,6 +176,13 @@ pub enum Kind {
         instance: Target,
     },
 
+    // The replica's attempt is killed, and another replica takes its place with
+    // empty volumes, as after the loss of a worker. Only for one whose volumes
+    // have `rebuild`.
+    LoseVolumes {
+        instance: Target,
+    },
+
     // The shard gets a new generation with another sequencer, and the fault
     // ends.
     LedgerMove {
@@ -274,7 +281,8 @@ impl Validate for Spec {
             | Kind::Kill { instance }
             | Kind::DiskFail { instance, .. }
             | Kind::DiskFull { instance, .. }
-            | Kind::LoseWrites { instance } => check_instance(instance),
+            | Kind::LoseWrites { instance }
+            | Kind::LoseVolumes { instance } => check_instance(instance),
             Kind::LedgerMove { .. } => Ok(()),
         }
     }
@@ -398,6 +406,9 @@ pub enum InstanceAction {
 
     // Only for `attempt`, which ends with the fault.
     LoseWrites { attempt: AttemptId },
+
+    // Kills `attempt`, which nothing starts again.
+    LoseVolumes { attempt: AttemptId },
 }
 
 impl InstanceAction {
@@ -406,7 +417,8 @@ impl InstanceAction {
         match self {
             Self::Kill { attempt }
             | Self::DiskFail { attempt, .. }
-            | Self::LoseWrites { attempt } => Some(attempt),
+            | Self::LoseWrites { attempt }
+            | Self::LoseVolumes { attempt } => Some(attempt),
             Self::Pause | Self::Clock { .. } | Self::DiskSlow { .. } | Self::DiskFull { .. } => {
                 None
             }

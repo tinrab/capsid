@@ -73,6 +73,9 @@ pub(crate) struct Programs {
     // Where the worker takes calls to their services.
     pub(crate) calls: PathBuf,
 
+    // The directory with one for each volume, named by its ID.
+    pub(crate) volumes: PathBuf,
+
     // Hears when a program is ready or has ended.
     pub(crate) changed: Arc<Notify>,
 }
@@ -281,6 +284,15 @@ fn launch(
         guest_api: socket.to_owned(),
         ports: ports(socket),
         network,
+        volumes: instance
+            .spec
+            .mounts
+            .iter()
+            .map(|mount| {
+                let volume = programs.volumes.join(mount.volume.to_string());
+                (PathBuf::from(&mount.target), volume)
+            })
+            .collect(),
     };
     programs
         .shared

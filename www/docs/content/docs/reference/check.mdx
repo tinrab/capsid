@@ -65,7 +65,7 @@ A database with another protocol needs a small program that translates these req
 ## Faults
 
 A run starts with 5 quiet seconds.
-Then one step follows another, each a [fault](/docs/reference/faults) that hits one replica, until `--for` is over.
+Then one step follows another, each a [fault](/docs/reference/faults) that hits one replica or all of them, until `--for` is over.
 After each step, the check waits until every replica answers a read and one takes a write.
 
 | `kind`          | What happens                                                                                |
@@ -77,6 +77,7 @@ After each step, the check waits until every replica answers a read and one take
 | `disk_fail`     | The replica's volume fails every read and write, and the replica starts again at the end    |
 | `disk_full`     | The replica's volume has no free space                                                      |
 | `lose_writes`   | The replica's disks get only what it syncs, and at the end it's killed                      |
+| `lose_volumes`  | The replica starts again with empty volumes                                                 |
 | `partition`     | The replica and the others can't reach each other                                           |
 | `delay`         | What they send each other is late by `ms`                                                   |
 | `api_partition` | The replica can't reach Capsid, but still answers its clients                               |
@@ -87,8 +88,10 @@ After each step, the check waits until every replica answers a read and one take
 
 - The steps follow from the seed: each seed picks half of the kinds that are possible, and always `take_claim` for a database on a ledger.
 - `pause` and `clock` need Firecracker, `partition` and `delay` more than one replica, and `ledger_move` a ledger with copies on several workers.
-  In the simulator, `clock` isn't possible.
 - The [faults of disks](/docs/reference/faults#disks) need Firecracker and a volume, the first that each replica can write to.
+- `lose_volumes` needs volumes that may [start empty](/docs/reference/manifest#volumes-that-start-empty).
+- In the simulator, `clock` and the faults of disks aren't possible.
+- A quarter of the `kill` and `lose_writes` steps hit all replicas at once, like a power cut, if the database has a ledger or a volume.
 - With a ledger, most steps hit the replica that holds a claim.
   If the ledger has several shards, each step takes another one of those that get entries.
   `--ledger` names the ledger; without it, `run` takes the only one that the replicas append to.
@@ -104,8 +107,9 @@ With `--steps FILE` you choose the steps yourself, one JSON object on each line:
 {"quiet_ms": 1500, "kind": "kill", "target": "0", "split_ms": 200}
 ```
 
-`quiet_ms` is the time without a fault before the step, and `target` is `holder`, `follower`, or the number of a replica.
-`kill` and `ledger_move` have no `duration_ms`, and `take_claim` and `ledger_move` no `target`.
+`quiet_ms` is the time without a fault before the step.
+`target` is the number of a replica, `holder`, `follower`, or `all`, which only `kill` and `lose_writes` take.
+`kill`, `lose_volumes`, and `ledger_move` have no `duration_ms`, and `take_claim` and `ledger_move` no `target`.
 With `split_ms`, the database is asked to split a shard so many milliseconds after the fault began, or before a `kill` or a `ledger_move`.
 A replica whose shards Capsid [assigns](/docs/reference/guest-api-ledgers#the-shards-of-each-replica) loses them after 10 seconds, so give `take_claim` at least 13.
 A file has at most 200 steps.

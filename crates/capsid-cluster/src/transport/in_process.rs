@@ -73,6 +73,9 @@ struct Sent {
     routes: Option<ContentDigest>,
 
     edge: Option<ContentDigest>,
+
+    // What the leader heard of the worker's volumes.
+    volumes: Option<ContentDigest>,
 }
 
 // What changed for a worker, beside the commands in its journal.
@@ -146,8 +149,8 @@ impl InProcess {
         Ok(())
     }
 
-    // Waits for news from the leader, of which commands go into the journal, and
-    // the shards of ledgers into `followed`.
+    // Waits for news from the leader, of which commands and volumes go into the
+    // journal, and the shards of ledgers into `followed`.
     pub async fn receive(
         &self,
         journal: &mut WorkerJournal,
@@ -159,7 +162,7 @@ impl InProcess {
                 session: self.session,
                 receipt: journal.get_execution_receipt()?,
                 inventory: None,
-                volumes: None,
+                volumes: journal.volume_report()?.digest,
                 private_networks: sent.networks.clone(),
                 withdrawn_gpus: BTreeMap::new(),
                 private_routes: sent.routes.clone(),
@@ -168,6 +171,10 @@ impl InProcess {
             }
         };
         let polled = polls::execution(&self.connection, self.peer.clone(), request).await?;
+        if let Some(snapshot) = &polled.volumes {
+            journal.accept_volumes(polled.session, snapshot)?;
+        }
+
         accept_commands(journal, &polled)?;
         if let Some(newest) = &polled.ledgers {
             let fetch = |ledger, after| {
@@ -205,6 +212,10 @@ impl InProcess {
     pub async fn report(&self, journal: &mut WorkerJournal, mut changes: Changes) -> Result<()> {
         let observations = batch(journal.list_execution_observations()?)?;
         changes.observations.clone_from(&observations);
+        let facts = journal.volume_report()?;
+        let digest = ContentDigest::of(&serde_json::to_vec(&facts)?);
+        let volumes = facts.digest.is_some() && lock(&self.sent).volumes.as_ref() != Some(&digest);
+        changes.volumes = volumes.then_some(facts);
         if changes == Changes::default() {
             return Ok(());
         }
@@ -215,6 +226,10 @@ impl InProcess {
             changes,
         };
         let reported = submit(&self.connection, self.peer.clone(), request).await?;
+        if volumes {
+            lock(&self.sent).volumes = Some(digest);
+        }
+
         acknowledge(journal, &observations, &reported)
     }
 

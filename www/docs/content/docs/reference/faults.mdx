@@ -31,6 +31,7 @@ Workers stop applying a fault at its end even if they can't reach a controller.
 | `disk_fail`      | `capsid fault disk-fail T`                                    | Fails every read and write of a volume, and kills the attempt at the end                    |
 | `disk_full`      | `capsid fault disk-full T`                                    | Takes a volume's free space                                                                 |
 | `lose_writes`    | `capsid fault lose-writes T`                                  | Keeps off the disks what no program syncs, and kills the attempt at the end                 |
+| `lose_volumes`   | `capsid fault lose-volumes workload/NAME/ORDINAL`             | Kills the replica's attempt, and starts the replica with empty volumes                      |
 | `ledger_move`    | `capsid fault ledger-move LEDGER [--shard 3]`                 | Gives the shard a new generation, with another replica as the sequencer                     |
 | `ledger_replica` | `capsid fault ledger-replica LEDGER --node NODE [--by 200ms]` | Stops the shard's sequencer sending to the replica on `NODE`, or delays each send by `--by` |
 
@@ -47,9 +48,11 @@ Workers stop applying a fault at its end even if they can't reach a controller.
 
 - Capsid resolves targets when the fault starts.
   The fault doesn't apply to a replica that starts later.
-- A target without an instance is refused, and `pause`, `kill`, `clock`, and the faults of [disks](#disks) need a running one.
+- A target without an instance is refused, and `pause`, `kill`, `clock`, `lose_volumes`, and the faults of [disks](#disks) need a running one.
   They take one instance, which can have only one of them at a time.
-- Of these, all but `kill` need an instance of the `firecracker` runtime.
+- Of these, all but `kill` and `lose_volumes` need an instance of the `firecracker` runtime.
+- `lose_volumes` is for a replica whose volumes may [start empty](/docs/reference/manifest#volumes-that-start-empty).
+  Another instance takes its place, with the same number, and the old volumes are deleted.
 - No instance can be on both sides of a partition or a delay, and neither can `capsid/api`.
 - Between instances, partitions and delays apply to the private calls of [connected services](/docs/guides/connect-services), including calls to holder names.
   A sandbox's egress isn't affected.
@@ -121,7 +124,8 @@ The SDKs repeat a ledger append with the same request ID, so these faults show l
 - `ledger-move` takes no `--for`, since it's done as soon as the new generation is recorded.
 - A `kill` ends when the instance runs another attempt.
   If its policy doesn't restart it, the fault stays `active` until `--for` ends.
-- `kill` and `ledger_move` aren't undone.
+- `lose_volumes` ends once the attempt is over and the replica has its new volumes.
+- `kill`, `lose_volumes`, and `ledger_move` aren't undone.
 - `disk_fail` and `lose_writes` end with a kill, also when you remove them.
 - A guest that doesn't answer when its `clock` fault ends keeps the wrong time.
 
@@ -153,6 +157,7 @@ The SDKs repeat a ledger append with the same request ID, so these faults show l
 | `disk_slow`              | `instance`, `per_second`, and optionally the path of the `volume` |
 | `disk_fail`, `disk_full` | `instance`, and optionally the path of the `volume`               |
 | `lose_writes`            | `instance`                                                        |
+| `lose_volumes`           | `instance`                                                        |
 | `ledger_move`            | `ledger`                                                          |
 | `ledger_replica`         | `ledger`, `node`, and `ms` if it delays                           |
 

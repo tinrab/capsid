@@ -69,8 +69,8 @@ pub struct MountedVolume {
 
     pub read_only: bool,
 
-    // It took the place of a volume whose data is gone.
-    pub replaced: bool,
+    // How many volumes it took the place of, whose data is gone.
+    pub replaced: u32,
 }
 
 #[derive(Serialize, Deserialize)]

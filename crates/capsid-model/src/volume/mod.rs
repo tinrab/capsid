@@ -1,7 +1,7 @@
 pub mod backup;
 pub mod remote;
 
-use std::{collections::BTreeSet, fmt};
+use std::{collections::BTreeMap, fmt};
 
 use capsid_core::{files::FilesystemUse, is_default, named_enum, range, units::MIB};
 use capsid_protocol::ContentDigest;
@@ -305,9 +305,9 @@ pub struct Rebuild {
     #[serde(default, skip_serializing_if = "is_default")]
     pub leased: bool,
 
-    // Where it mounts a volume that took the place of another one.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub replaced: BTreeSet<String>,
+    // Where it mounts a volume that took the place of others, and of how many.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub replaced: BTreeMap<String, u32>,
 }
 
 // The replica of a stateful workload that a volume belongs to. A workload
@@ -447,9 +447,9 @@ pub struct Volume {
     #[serde(default, skip_serializing_if = "is_default")]
     pub spare: bool,
 
-    // The replica that owns it had another one before, whose data it lacks.
+    // How many others the replica that owns it had before, whose data it lacks.
     #[serde(default, skip_serializing_if = "is_default")]
-    pub replaced: bool,
+    pub replaced: u32,
 
     pub id: VolumeId,
 

@@ -233,7 +233,8 @@ fn volumes(spec: &InstanceSpec) -> Vec<MountedVolume> {
             replaced: spec
                 .rebuild
                 .as_ref()
-                .is_some_and(|rebuild| rebuild.replaced.contains(&mount.target)),
+                .and_then(|rebuild| rebuild.replaced.get(&mount.target).copied())
+                .unwrap_or_default(),
         })
         .collect()
 }

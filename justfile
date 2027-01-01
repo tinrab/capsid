@@ -148,7 +148,7 @@ test-snapshots *args:
 test-sim *args:
     {{ python }} scripts/test_sim.py "$@"
 
-# Test the kv store of examples/databases with `capsid check sim`, and versions of it with one mistake each, which have to be found.
+# Test the databases of examples/databases with `capsid check sim`, and versions of them with one mistake each, which have to be found.
 [positional-arguments]
 test-check *args:
     {{ python }} scripts/test_check.py "$@"
@@ -299,7 +299,7 @@ build-batch-image output:
 build-browser-image output:
     docker buildx build --output type=oci,dest={{ output }} crates/capsid/src/browser/image
 
-# Run one of the examples, `chat`, `batch`, `platform`, `rooms`, or `databases`, as their users would.
+# Run one of the examples, `chat`, `batch`, `platform`, `rooms`, `databases`, or `quorum`, as their users would.
 [positional-arguments]
 test-examples *args:
     {{ python }} scripts/test_examples.py "$@"

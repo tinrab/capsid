@@ -27,6 +27,9 @@ pub(crate) struct Subject {
     // Where each replica mounts its first volume, if it has one that it writes.
     pub(crate) volume: Option<String>,
 
+    // A replica may start with empty volumes.
+    pub(crate) rebuilds: bool,
+
     // The ledger has another worker to move to.
     pub(crate) movable: bool,
 
@@ -70,6 +73,7 @@ impl Subject {
                 .iter()
                 .find(|mount| !mount.read_only)
                 .map(|mount| mount.target.clone()),
+            rebuilds: first.spec.rebuild.is_some(),
             movable,
             without: plan.without.clone(),
         };
@@ -77,11 +81,7 @@ impl Subject {
             .iter()
             .map(|(ordinal, instance)| Replica {
                 name: ordinal.to_string(),
-                address: Address {
-                    client: client.clone(),
-                    instance: instance.id,
-                    port: *port,
-                },
+                address: Address::new(client.clone(), instance.id, *port),
             })
             .collect();
         Ok((subject, replicas))

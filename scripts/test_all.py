@@ -118,6 +118,7 @@ HOST = [
     ("example-platform", "images", "test_examples.py", ["platform"]),
     ("example-rooms", "images", "test_examples.py", ["rooms"]),
     ("example-databases", "images", "test_examples.py", ["databases"]),
+    ("example-quorum", "images", "test_examples.py", ["quorum"]),
     ("job-groups", "cluster", "test_job_groups.py", []),
     ("workspace-service", "workspaces", "test_workspace_service.py", []),
     ("workspace-control", "workspaces", "test_workspace_control.py", []),

@@ -45,6 +45,9 @@ export interface SimulatorOptions {
   // What each replica runs, as a process of this machine, and where it listens.
   program?: string[];
   port?: number;
+  // A directory of this machine, in whose place each program finds a volume of
+  // its own.
+  volume?: string;
 }
 
 // What `capsid sim --json` prints once everything answers.
@@ -78,13 +81,14 @@ export class Simulator {
 
   static async start(options: SimulatorOptions = {}): Promise<Simulator> {
     const { ledgers = [], replicas = 1, name = 'app', workers = 3, handover = 10 } = options;
-    const { program = [], port } = options;
+    const { program = [], port, volume } = options;
     const binary = options.binary ?? process.env.CAPSID ?? 'capsid';
     const argv = ['--json', 'sim', '--watch-stdin'];
     argv.push('--name', name, '--replicas', String(replicas), '--workers', String(workers));
     argv.push('--handover-ms', String(Math.round(handover * 1000)));
     argv.push(...ledgers.flatMap((ledger) => ['--ledger', ledger]));
     argv.push(...(port === undefined ? [] : ['--port', String(port)]));
+    argv.push(...(volume === undefined ? [] : ['--volume', volume]));
     argv.push(...(program.length === 0 ? [] : ['--', ...program]));
     // An interrupt is for the test, which still ends the cluster.
     const child = spawn(binary, argv, { stdio: 'pipe', detached: true });

@@ -1,7 +1,10 @@
-use std::{num::NonZeroU16, time::Duration};
+use std::{num::NonZeroU16, sync::Mutex, time::Duration};
 
 use capsid_client::{Attachment, Client};
-use capsid_core::units::{MIB, bytes_usize};
+use capsid_core::{
+    sync::lock,
+    units::{MIB, bytes_usize},
+};
 use capsid_model::InstanceId;
 use http::{HeaderMap, Request, StatusCode, header::HOST};
 use http_body_util::{BodyExt as _, Full, Limited};
@@ -18,16 +21,30 @@ const MAX_ANSWER_BYTES: usize = bytes_usize(16 * MIB);
 
 // Where a replica answers its clients: a port of its instance.
 pub(crate) struct Address {
-    pub(crate) client: Client,
+    client: Client,
 
-    pub(crate) instance: InstanceId,
+    instance: Mutex<InstanceId>,
 
-    pub(crate) port: NonZeroU16,
+    port: NonZeroU16,
 }
 
 impl Address {
+    pub(crate) fn new(client: Client, instance: InstanceId, port: NonZeroU16) -> Self {
+        Self {
+            client,
+            instance: Mutex::new(instance),
+            port,
+        }
+    }
+
+    // Another instance took the replica's place.
+    pub(crate) fn lead_to(&self, instance: InstanceId) {
+        *lock(&self.instance) = instance;
+    }
+
     async fn connect(&self) -> Result<Attachment> {
-        Ok(self.client.attach_tcp(self.instance, self.port).await?)
+        let instance = *lock(&self.instance);
+        Ok(self.client.attach_tcp(instance, self.port).await?)
     }
 }
 

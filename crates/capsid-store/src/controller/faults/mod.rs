@@ -30,6 +30,7 @@ use crate::{
         ControllerStore, events,
         instances::{self, update_instance},
         ledgers,
+        workloads::scaling,
     },
     named,
     receipts::{self, RequestKind},
@@ -150,6 +151,7 @@ fn describe(kind: &Kind) -> String {
             format!("disk-full {instance}{}", at(volume.as_deref()))
         }
         Kind::LoseWrites { instance } => format!("lose-writes {instance}"),
+        Kind::LoseVolumes { instance } => format!("lose-volumes {instance}"),
         Kind::LedgerMove { ledger, shard } => format!("ledger-move {ledger}/{shard}"),
         Kind::LedgerReplica {
             ledger,
@@ -467,6 +469,17 @@ fn start(
             let attempt = instance.attempt;
             mark(instance, InstanceAction::LoseWrites { attempt })
         }
+        Kind::LoseVolumes { instance: target } => {
+            let instance = target_instance(connection, project, target)?;
+            if instance.spec.rebuild.is_none() {
+                return Err(StoreError::invalid(format!(
+                    "{target} isn't a replica whose volumes all have `rebuild`"
+                )));
+            }
+
+            let attempt = instance.attempt;
+            mark(instance, InstanceAction::LoseVolumes { attempt })
+        }
         Kind::Kill { instance: target } => {
             let instance = target_instance(connection, project, target)?;
             let attempt = instance.attempt;
@@ -530,6 +543,21 @@ fn end(
     undo(connection, &fault, now)?;
     update(connection, &fault, now)?;
     Ok(fault)
+}
+
+// Has a replica with empty volumes take the place of the one that the fault
+// killed, once it has ended. Answers whether it did.
+fn start_empty(connection: &Connection, fault: &Fault, now: UnixMillis) -> Result<bool> {
+    let (Kind::LoseVolumes { .. }, Reach::Instance { instance }) = (&fault.spec.kind, &fault.reach)
+    else {
+        return Ok(false);
+    };
+    match instances::get(connection, *instance)? {
+        Some(instance) if instance.observed.ended() => {
+            scaling::start_empty(connection, &instance, now)
+        }
+        _ => Ok(false),
+    }
 }
 
 // Why an active fault ends now, if it does.
@@ -650,7 +678,12 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let mut ended = Vec::new();
         for fault in active(&tx)? {
-            if let Some(reason) = ending(&tx, &fault, now)? {
+            let reason = if start_empty(&tx, &fault, now)? {
+                Some(EndReason::Done)
+            } else {
+                ending(&tx, &fault, now)?
+            };
+            if let Some(reason) = reason {
                 ended.push(end(&tx, fault, reason, now)?);
             }
         }

@@ -15,6 +15,8 @@ const HOLDER: &str = "holder";
 
 const FOLLOWER: &str = "follower";
 
+const ALL: &str = "all";
+
 // The first fault hits a database that worked for a while.
 const FIRST_QUIET_MS: u64 = 5 * SECOND_MS;
 
@@ -33,17 +35,25 @@ const FOLLOWER_KINDS: [Kind; 2] = [Kind::Kill, Kind::ApiPartition];
 // How often a step hits the holder, in percent.
 const AIM: u64 = 70;
 
+// How often a kill or the loss of writes hits all replicas, in percent.
+const TOGETHER: u64 = 25;
+
+// How long what is over at once may take. Capsid ends it once it is done.
+const MOMENT_MS: u64 = 10 * SECOND_MS;
+
 // The longest between a split and a kill after it.
 const SPLIT_LEAD_MS: u64 = 1_000;
 
 // Whom a step hits: one replica by its number, the one that holds the claim of a
-// shard when the step starts, which can be another shard for each step, or the
-// service that follows the database.
+// shard when the step starts, which can be another shard for each step, all of
+// them at once, or the service that follows the database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     Holder,
 
     Replica(u16),
+
+    All,
 
     Follower,
 }
@@ -57,9 +67,12 @@ impl FromStr for Target {
         match value {
             HOLDER => Ok(Self::Holder),
             FOLLOWER => Ok(Self::Follower),
+            ALL => Ok(Self::All),
             _ => value.parse().map(Self::Replica).map_err(|error| {
-                Error::invalid("a step's target is `holder`, `follower`, or a replica's number")
-                    .with_source(error)
+                Error::invalid(
+                    "a step's target is `holder`, `all`, `follower`, or a replica's number",
+                )
+                .with_source(error)
             }),
         }
     }
@@ -70,6 +83,7 @@ impl fmt::Display for Target {
         match self {
             Self::Holder => formatter.write_str(HOLDER),
             Self::Replica(ordinal) => ordinal.fmt(formatter),
+            Self::All => formatter.write_str(ALL),
             Self::Follower => formatter.write_str(FOLLOWER),
         }
     }
@@ -121,6 +135,9 @@ pub enum Action {
     // The replica's disks get only what it syncs, and at the end it's killed.
     LoseWrites { target: Target },
 
+    // The replica starts again with empty volumes.
+    LoseVolumes { target: Target },
+
     // The replica and the others can't reach each other.
     Partition { target: Target },
 
@@ -155,6 +172,7 @@ named_enum! {
         DiskFail = "disk_fail",
         DiskFull = "disk_full",
         LoseWrites = "lose_writes",
+        LoseVolumes = "lose_volumes",
         Partition = "partition",
         Delay = "delay",
         ApiPartition = "api_partition",
@@ -162,6 +180,13 @@ named_enum! {
         LostAnswers = "lost_answers",
         TakeClaim = "take_claim",
         LedgerMove = "ledger_move",
+    }
+}
+
+impl Kind {
+    // Whether it may hit all replicas at once, as a power cut does.
+    fn hits_all(self) -> bool {
+        matches!(self, Self::Kill | Self::LoseWrites)
     }
 }
 
@@ -175,6 +200,7 @@ impl Action {
             Self::DiskFail { .. } => Kind::DiskFail,
             Self::DiskFull { .. } => Kind::DiskFull,
             Self::LoseWrites { .. } => Kind::LoseWrites,
+            Self::LoseVolumes { .. } => Kind::LoseVolumes,
             Self::Partition { .. } => Kind::Partition,
             Self::Delay { .. } => Kind::Delay,
             Self::ApiPartition { .. } => Kind::ApiPartition,
@@ -187,7 +213,10 @@ impl Action {
 
     // Whether it is over at once.
     pub(crate) fn momentary(&self) -> bool {
-        matches!(self, Self::Kill { .. } | Self::LedgerMove)
+        matches!(
+            self,
+            Self::Kill { .. } | Self::LoseVolumes { .. } | Self::LedgerMove
+        )
     }
 
     // Nothing for a move, which hits the ledger and no replica.
@@ -200,6 +229,7 @@ impl Action {
             | Self::DiskFail { target }
             | Self::DiskFull { target }
             | Self::LoseWrites { target }
+            | Self::LoseVolumes { target }
             | Self::Partition { target }
             | Self::Delay { target, .. }
             | Self::ApiPartition { target }
@@ -250,6 +280,7 @@ impl Step {
             Action::DiskFail { .. } => fault::Kind::DiskFail { instance, volume },
             Action::DiskFull { .. } => fault::Kind::DiskFull { instance, volume },
             Action::LoseWrites { .. } => fault::Kind::LoseWrites { instance },
+            Action::LoseVolumes { .. } => fault::Kind::LoseVolumes { instance },
             Action::Partition { .. } => fault::Kind::Partition {
                 between: vec![instance],
                 and: others(),
@@ -280,8 +311,7 @@ impl Step {
         Ok(fault::Spec {
             kind,
             duration_ms: if self.action.momentary() {
-                // However long it may take.
-                SECOND_MS
+                MOMENT_MS
             } else {
                 self.duration_ms
             },
@@ -305,13 +335,16 @@ impl Step {
                     "{kind} hits the follower, which the check doesn't name"
                 )));
             }
+            Some(Target::All) if !kind.hits_all() => {
+                return Err(Error::invalid(format!("{kind} can't hit all replicas")));
+            }
             Some(Target::Replica(ordinal)) if ordinal >= subject.replicas => {
                 return Err(Error::invalid(format!(
                     "there is no replica {ordinal}; they count from 0"
                 )));
             }
             Some(Target::Replica(ordinal)) => ordinal,
-            Some(Target::Holder | Target::Follower) | None => 0,
+            Some(Target::Holder | Target::All | Target::Follower) | None => 0,
         };
         Ok(self.fault(subject, ordinal, 0)?.validate()?)
     }
@@ -339,6 +372,7 @@ pub(crate) fn seeded(seed: u64, subject: &Subject, splits: bool, duration_ms: u6
             Kind::DiskSlow | Kind::DiskFail | Kind::DiskFull | Kind::LoseWrites => {
                 subject.virtual_machines && subject.volume.is_some()
             }
+            Kind::LoseVolumes => subject.rebuilds,
             Kind::Partition | Kind::Delay => subject.replicas > 1,
             Kind::LedgerMove => subject.movable,
             Kind::TakeClaim => false,
@@ -362,6 +396,8 @@ pub(crate) fn seeded(seed: u64, subject: &Subject, splits: bool, duration_ms: u6
     let mut follows = FOLLOWER_KINDS.iter().cycle().peekable();
     let mut split = false;
     let mut number = 0;
+    // One that keeps nothing may lose everything.
+    let durable = subject.ledger.is_some() || subject.volume.is_some();
     iter::from_fn(|| {
         number += 1;
         let kind = first
@@ -372,6 +408,11 @@ pub(crate) fn seeded(seed: u64, subject: &Subject, splits: bool, duration_ms: u6
             Target::Holder
         } else {
             Target::Replica(small(turn % u64::from(subject.replicas)))
+        };
+        let target = if durable && kind.hits_all() && random.chance(TOGETHER) {
+            Target::All
+        } else {
+            target
         };
         let (kind, target) = follows
             .next_if(|_| subject.follower.is_some() && number % FOLLOWER_TURN == 0)
@@ -397,7 +438,7 @@ pub(crate) fn seeded(seed: u64, subject: &Subject, splits: bool, duration_ms: u6
 
 fn random_step(kind: Kind, target: Target, quiet_ms: u64, random: &mut Rng) -> Step {
     let duration_ms = match kind {
-        Kind::Kill | Kind::LedgerMove => 0,
+        Kind::Kill | Kind::LoseVolumes | Kind::LedgerMove => 0,
         Kind::Pause => between(random, 1_000, 8_000),
         // The others take over before the holder hears of it. Capsid gives its
         // shards to them after 10 seconds.
@@ -425,6 +466,7 @@ fn random_step(kind: Kind, target: Target, quiet_ms: u64, random: &mut Rng) -> S
         Kind::DiskFail => Action::DiskFail { target },
         Kind::DiskFull => Action::DiskFull { target },
         Kind::LoseWrites => Action::LoseWrites { target },
+        Kind::LoseVolumes => Action::LoseVolumes { target },
         Kind::Partition => Action::Partition { target },
         Kind::Delay => Action::Delay {
             target,

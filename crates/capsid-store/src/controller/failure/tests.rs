@@ -503,7 +503,7 @@ fn test_a_replica_with_rebuildable_volumes_is_replaced_once_its_lease_has_ended(
         store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
     let first = bind_stateful(&mut store, &workload, &workload.replicas[0], away)?;
     let old = store.find_volume(first.spec.mounts[0].volume)?;
-    assert!(!old.replaced);
+    assert_eq!(old.replaced, 0);
     assert_eq!(saves::leased(&store.authority(), away)?, [first.attempt]);
 
     // It keeps its place for as long as it may still run.
@@ -533,7 +533,7 @@ fn test_a_replica_with_rebuildable_volumes_is_replaced_once_its_lease_has_ended(
     let second = bind_stateful(&mut store, &current, next, other)?;
     let new = store.find_volume(second.spec.mounts[0].volume)?;
     assert_ne!(new.id, old.id);
-    assert_eq!((new.owner, new.replaced), (old.owner, true));
+    assert_eq!((new.owner, new.replaced), (old.owner, 1));
 
     // The first one gets no lease again when its worker comes back.
     store.observe_worker_availability(1, 40_000, &[worker(away, true)])?;

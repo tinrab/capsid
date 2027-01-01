@@ -1,5 +1,6 @@
 use std::{
     num::{NonZeroU8, NonZeroU16},
+    path::PathBuf,
     pin::pin,
     process::ExitCode,
 };
@@ -45,6 +46,13 @@ pub(crate) struct SimArgs {
     #[arg(long, default_value = "3", help = "How many workers to simulate")]
     workers: NonZeroU8,
 
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "A directory of this machine in whose place each replica finds a volume of its own, which `capsid fault lose-volumes` empties"
+    )]
+    volume: Option<PathBuf>,
+
     #[command(flatten)]
     check: CheckArgs,
 
@@ -70,11 +78,18 @@ pub(crate) async fn run(args: SimArgs, output: Output) -> Result<ExitCode> {
         program: Some(Program {
             argv: args.program,
             port: Some(args.port),
+            volume: args.volume,
             logs: Some(files.path.clone()),
         }),
     };
-    // A process has the clock of its machine.
-    let without = vec![Kind::Clock];
+    // A process has the clock of its machine, and its volume a part of its disk.
+    let without = vec![
+        Kind::Clock,
+        Kind::DiskSlow,
+        Kind::DiskFail,
+        Kind::DiskFull,
+        Kind::LoseWrites,
+    ];
     let database = Service {
         workload: args.name,
         port: args.port,

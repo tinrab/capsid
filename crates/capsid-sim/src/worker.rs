@@ -1,7 +1,9 @@
-use std::{convert::Infallible, mem, path::Path, pin::pin, sync::Arc, time::Duration};
+use std::{convert::Infallible, fs, mem, path::Path, pin::pin, sync::Arc, time::Duration};
 
 use capsid_cluster::{Changes, InProcess, Service};
-use capsid_core::{ErrorReport as _, diagnostic::Repeated, throttle::Every, units::MIB};
+use capsid_core::{
+    ErrorReport as _, IgnoreNotFound as _, diagnostic::Repeated, throttle::Every, units::MIB,
+};
 use capsid_durable_storage::Shards;
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::{
@@ -18,7 +20,7 @@ use capsid_model::{
     fault::{InstanceAction, InstanceFault},
     logs::RetainedLog,
     time::{BootId, UnixMillis},
-    versions,
+    versions, volume,
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_placement::node::{Capability, Capacity, Ingress, Report, Scheduling};
@@ -136,6 +138,7 @@ impl Worker {
                     shared,
                     networks: Vec::new(),
                     calls: socket,
+                    volumes: self.root.volumes(),
                     changed: Arc::default(),
                 })
             })
@@ -234,7 +237,28 @@ impl Worker {
         }
     }
 
+    // Makes and removes volumes, which are only directories.
+    fn provision(&self, journal: &mut WorkerJournal) -> Result<()> {
+        for volume in journal.list_worker_volumes()? {
+            let directory = self.root.volumes().join(volume.id.to_string());
+            let settled = match volume.state {
+                volume::State::Creating => {
+                    fs::create_dir_all(directory)?;
+                    volume::State::Ready
+                }
+                volume::State::Deleting => {
+                    fs::remove_dir_all(directory).ignore_not_found()?;
+                    volume::State::Removed
+                }
+                _ => continue,
+            };
+            journal.observe_worker_volume(volume.id, settled)?;
+        }
+        Ok(())
+    }
+
     fn reconcile(&self, journal: &mut WorkerJournal, sandboxes: &mut Sandboxes) -> Result<()> {
+        self.provision(journal)?;
         for attempt in journal.list_execution_collections(None)? {
             let record = WorkerRecord {
                 cleanup: CleanupState::ResourcesRemoved,
@@ -367,6 +391,7 @@ impl Worker {
                 Capability::Execution,
                 Capability::Attachments,
                 Capability::PrivateNetworks,
+                Capability::Volumes,
             ]
             .into(),
             ingress: Some(Ingress::InProcess {
@@ -411,8 +436,11 @@ impl Worker {
 
 // Whether a fault kills the attempt that the instance has.
 fn killed(instance: &Instance) -> bool {
-    let kill = InstanceAction::Kill {
-        attempt: instance.attempt,
-    };
-    matches!(&instance.fault, Some(InstanceFault { action, .. }) if *action == kill)
+    matches!(
+        instance.fault,
+        Some(InstanceFault {
+            action: InstanceAction::Kill { attempt } | InstanceAction::LoseVolumes { attempt },
+            ..
+        }) if attempt == instance.attempt
+    )
 }

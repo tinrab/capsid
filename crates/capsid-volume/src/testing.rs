@@ -29,7 +29,7 @@ pub(crate) fn volume() -> Volume {
         },
         growing: None,
         nearly_full: false,
-        replaced: false,
+        replaced: 0,
         state: State::Creating,
     }
 }

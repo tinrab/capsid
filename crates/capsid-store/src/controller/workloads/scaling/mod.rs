@@ -2,8 +2,8 @@ use std::{cmp::Reverse, collections::BTreeMap};
 
 use capsid_database::{Result, StoreError};
 use capsid_model::{
-    AttemptId, DesiredState, Instance, ObservedState, OperationKind, PublishedPort, ReplicaId,
-    RequestId,
+    AttemptId, DesiredState, Instance, Name, ObservedState, OperationKind, PublishedPort,
+    ReplicaId, RequestId,
     failure::Retirement,
     placement::Blocked,
     restart::Phase,
@@ -22,8 +22,9 @@ use crate::{
         leaving, ledgers, placement, relocations, saves,
         volumes::spares,
         workloads::{
-            budget, cleanup_request, find_revision, manual_stop, progress,
+            budget, cleanup_request, find_revision, get_owner, manual_stop, progress,
             rollout::{begin_rollout, insert_launch},
+            update_workload,
         },
     },
     conversion::to_u16,
@@ -257,10 +258,7 @@ pub(crate) fn retire_unavailable(
         }
 
         if instance.spec.rebuild.is_some() {
-            for owner in spares::abandon(connection, &instance, now)? {
-                let ordinals = workload.claimed.entry(owner.claim).or_default();
-                ordinals.insert(owner.ordinal);
-            }
+            abandon_volumes(connection, &mut workload.claimed, &instance, now)?;
         }
 
         retire(connection, replica, workload.update.drain_timeout_ms, now)?;
@@ -271,6 +269,48 @@ pub(crate) fn retire_unavailable(
         room -= 1;
     }
     Ok(())
+}
+
+// Leaves the volumes of `instance` behind, so that the next replica with its
+// ordinal gets empty ones.
+fn abandon_volumes(
+    connection: &Connection,
+    claimed: &mut BTreeMap<Name, BTreeMap<u16, u32>>,
+    instance: &Instance,
+    now: UnixMillis,
+) -> Result<()> {
+    for owner in spares::abandon(connection, instance, now)? {
+        let had = claimed.entry(owner.claim).or_default();
+        had.entry(owner.ordinal).or_insert(1);
+    }
+    Ok(())
+}
+
+// Has another replica with empty volumes take the place of the one that ran
+// `instance`, which has ended. Answers whether it could.
+pub(crate) fn start_empty(
+    connection: &Connection,
+    instance: &Instance,
+    now: UnixMillis,
+) -> Result<bool> {
+    let Some(mut workload) = get_owner(connection, instance.id)? else {
+        return Ok(false);
+    };
+    let bound = State::Bound {
+        instance: instance.id,
+    };
+    let room = workload.replicas.len() < MAX_OWNED_REPLICAS;
+    let replica = workload
+        .replicas
+        .iter_mut()
+        .find(|replica| replica.state == bound && replica.active_rollout().is_none());
+    let Some(replica) = replica.filter(|_| room) else {
+        return Ok(false);
+    };
+    retire(connection, replica, workload.update.drain_timeout_ms, now)?;
+    abandon_volumes(connection, &mut workload.claimed, instance, now)?;
+    update_workload(connection, &workload, now)?;
+    Ok(true)
 }
 
 pub(crate) fn retire(

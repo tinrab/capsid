@@ -70,6 +70,10 @@ pub(crate) struct Launch {
     pub(crate) ports: PathBuf,
 
     pub(crate) network: Option<Context>,
+
+    // The directories of this machine that the program doesn't see, each with the
+    // one in its place.
+    pub(crate) volumes: BTreeMap<PathBuf, PathBuf>,
 }
 
 named_enum! {
@@ -115,6 +119,16 @@ fn first(file: &Path) -> Result<ExitCode> {
         MountPropagationFlags::REC | MountPropagationFlags::PRIVATE,
     )?;
     show_processes()?;
+    for (path, volume) in &launch.volumes {
+        mount_bind(volume, path).map_err(|error| {
+            Error::invalid(format!(
+                "{} has to be a directory of this machine, since a volume takes its place",
+                path.display()
+            ))
+            .with_source(error)
+        })?;
+    }
+
     if launch.network.is_some() {
         resolve_names(file)?;
     }

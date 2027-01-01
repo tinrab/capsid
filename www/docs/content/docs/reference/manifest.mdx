@@ -404,7 +404,8 @@ When the worker of a replica is lost, the replica starts on another one with the
 - A replica that moves in a drain takes its volume with it, and one whose host restarts finds it there.
 - The old volume is deleted once its worker is back, and counts against the project's quota until then.
 
-The program finds out in [`GET /v1/self`](/docs/reference/guest-api#identity), where a volume that took the place of another has `replaced`.
+The program finds out in [`GET /v1/self`](/docs/reference/guest-api#identity), where `replaced` counts the volumes before this one.
+[`capsid fault lose-volumes`](/docs/reference/faults) makes one replica start with empty volumes, so that you can test it.
 
 ### `[[workspaces]]`
 

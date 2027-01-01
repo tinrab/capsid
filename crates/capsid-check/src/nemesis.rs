@@ -12,7 +12,7 @@ use tokio::time;
 use crate::{
     api::Api,
     clients::Database,
-    error::Result,
+    error::{Error, Result},
     report::{Hit, Splitting, Taken},
     steps::{Action, Kind, Step, Target},
     subject::Subject,
@@ -24,7 +24,7 @@ const RECOVERY_TIMEOUT: Duration = Duration::from_mins(1);
 const RECOVERY_INTERVAL: Duration = Duration::from_millis(100);
 
 // How much later than its time a fault may end before the check ends it.
-const END_GRACE: Duration = Duration::from_secs(5);
+const END_GRACE: Duration = Duration::from_secs(10);
 
 const END_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -46,11 +46,12 @@ pub(crate) struct Nemesis<'r> {
 }
 
 // What a step does while it lasts.
+#[derive(Default)]
 struct Running {
-    hit: Option<Hit>,
+    hits: Vec<Hit>,
 
-    // Nothing if the step was refused.
-    fault: Option<Fault>,
+    // One for each replica that it hits.
+    faults: Vec<Fault>,
 
     refused: Option<String>,
 
@@ -66,7 +67,7 @@ impl Nemesis<'_> {
             time::sleep(Duration::from_millis(step.quiet_ms)).await;
             let done = self.take(number, step).await?;
             taken.push(done);
-            if let Some(stuck) = self.recover(&mut taken, number).await {
+            if let Some(stuck) = self.recover(&mut taken, number).await? {
                 return Ok((taken, Some(stuck)));
             }
         }
@@ -111,18 +112,19 @@ impl Nemesis<'_> {
             .action
             .target()
             .map_or_else(|| "ledger".to_owned(), |target| target.to_string());
+        let hit = (!running.hits.is_empty()).then(|| {
+            let hits: Vec<_> = running.hits.iter().map(ToString::to_string).collect();
+            hits.join(", ")
+        });
         let line = history::Step {
             step: number,
             kind: kind.to_string(),
             target: target.clone(),
-            hit: running.hit.as_ref().map(ToString::to_string),
+            hit: hit.clone(),
         };
         let recorder = &self.database.recorder;
         let started = recorder.step(history::Function::Start, &line)?;
-        let what = running
-            .hit
-            .as_ref()
-            .map_or_default(|hit| format!(", {hit}"));
+        let what = hit.map_or_default(|hit| format!(", {hit}"));
         match &running.refused {
             Some(reason) => (self.say)(&format!(
                 "step {number}: no {kind} of {target}{what}: {reason}"
@@ -131,30 +133,30 @@ impl Nemesis<'_> {
         }
 
         let mut claim_moved = false;
-        let fault = match &running.fault {
-            Some(fault) => {
-                let mut lasting = pin!(async {
-                    time::sleep(Duration::from_millis(step.duration_ms)).await;
-                    self.settle(fault.id).await
-                });
-                let settled = tokio::select! {
-                    settled = &mut lasting => settled?,
-                    moved = self.claim_moves(running.deposed) => {
-                        moved?;
-                        claim_moved = true;
-                        lasting.await?
-                    }
-                };
-                Some(settled)
+        if !running.faults.is_empty() {
+            let mut lasting = pin!(async {
+                time::sleep(Duration::from_millis(step.duration_ms)).await;
+                for fault in &running.faults {
+                    self.settle(fault.id).await?;
+                }
+                Ok::<_, Error>(())
+            });
+            tokio::select! {
+                settled = &mut lasting => settled?,
+                moved = self.claim_moves(running.deposed) => {
+                    moved?;
+                    claim_moved = true;
+                    lasting.await?;
+                }
             }
-            None => None,
-        };
+        }
+
         let ended = recorder.step(history::Function::Stop, &line)?;
         Ok(Taken {
             step: number,
             asked: step.clone(),
-            hit: running.hit,
-            fault: fault.map(|fault| fault.id),
+            hits: running.hits,
+            faults: running.faults.iter().map(|fault| fault.id).collect(),
             refused: running.refused,
             started_ms: millis(started),
             ended_ms: millis(ended),
@@ -168,12 +170,7 @@ impl Nemesis<'_> {
     // A step that Capsid refuses is one that hit nothing, and the check goes
     // on.
     async fn start(&self, number: u32, step: &Step) -> Running {
-        let mut running = Running {
-            hit: None,
-            fault: None,
-            refused: None,
-            deposed: None,
-        };
+        let mut running = Running::default();
         if let Err(error) = self.try_start(number, step, &mut running).await {
             running.refused = Some(error.report().to_string());
         }
@@ -189,38 +186,42 @@ impl Nemesis<'_> {
             None => (0, None),
         };
         let replicas = self.api.replicas(&self.subject.workload).await?;
-        let found = match step.action.target() {
+        let hit = |ordinal: u16| Hit {
+            replica: ordinal,
+            holder: holder.is_some()
+                && replicas
+                    .iter()
+                    .any(|(number, instance)| *number == ordinal && Some(instance.id) == holder),
+        };
+        running.hits = match step.action.target() {
             Some(Target::Holder) => replicas
                 .iter()
-                .find(|(_, instance)| Some(instance.id) == holder)
-                .map(|(ordinal, _)| *ordinal),
-            Some(Target::Replica(ordinal)) => Some(ordinal),
-            // Neither hits a replica.
-            Some(Target::Follower) | None => Some(0),
+                .map(|(ordinal, _)| hit(*ordinal))
+                .filter(|hit| hit.holder)
+                .collect(),
+            Some(Target::Replica(ordinal)) => vec![hit(ordinal)],
+            Some(Target::All) => (0..self.subject.replicas).map(hit).collect(),
+            Some(Target::Follower) | None => Vec::new(),
         };
-        let Some(ordinal) = found else {
+        if step.action.target() == Some(Target::Holder) && running.hits.is_empty() {
             running.refused = Some(format!("nobody holds the claim of shard {shard}"));
             return Ok(());
-        };
-        let instance = replicas
-            .iter()
-            .find(|(number, _)| *number == ordinal)
-            .map(|(_, instance)| instance.id);
-        if matches!(
-            step.action.target(),
-            Some(Target::Holder | Target::Replica(_))
-        ) {
-            running.hit = Some(Hit {
-                replica: ordinal,
-                holder: instance.is_some() && instance == holder,
-            });
         }
 
-        let fault = step.fault(self.subject, ordinal, shard)?;
-        running.fault = Some(self.api.inject(fault).await?);
+        // The follower and a ledger have no number.
+        let ordinals = if running.hits.is_empty() {
+            vec![0]
+        } else {
+            running.hits.iter().map(|hit| hit.replica).collect()
+        };
+        for ordinal in ordinals {
+            let fault = step.fault(self.subject, ordinal, shard)?;
+            running.faults.push(self.api.inject(fault).await?);
+        }
+
         if let (Action::TakeClaim, Some(ledger)) = (&step.action, &self.subject.ledger) {
             self.api.take_claim(ledger, shard).await?;
-            running.deposed = instance.map(|instance| (shard, instance));
+            running.deposed = holder.map(|holder| (shard, holder));
         }
         Ok(())
     }
@@ -260,25 +261,32 @@ impl Nemesis<'_> {
 
     // Waits until every replica answers a read and one takes a write that
     // began after the last step, and otherwise says what is missing.
-    async fn recover(&self, taken: &mut [Taken], number: u32) -> Option<String> {
+    async fn recover(&self, taken: &mut [Taken], number: u32) -> Result<Option<String>> {
         let database = self.database;
         let since = database.recorder.elapsed();
         let started = Instant::now();
         while let Some(missing) = database.unserved(since) {
             if started.elapsed() >= RECOVERY_TIMEOUT {
-                return Some(format!(
+                return Ok(Some(format!(
                     "{missing} in {} s after step {number}",
                     RECOVERY_TIMEOUT.as_secs()
-                ));
+                )));
             }
 
             time::sleep(RECOVERY_INTERVAL).await;
+            // A replica with a new volume is another instance.
+            let replicas = self.api.replicas(&self.subject.workload).await?;
+            for (ordinal, instance) in replicas {
+                if let Some(replica) = database.replicas.get(usize::from(ordinal)) {
+                    replica.address.lead_to(instance.id);
+                }
+            }
         }
 
         if let Some(last) = taken.last_mut() {
             last.recovered_ms = Some(millis(started.elapsed()));
         }
-        None
+        Ok(None)
     }
 
     // How often the faults of calls took effect, once the workers said so.
@@ -294,8 +302,9 @@ impl Nemesis<'_> {
                     | Kind::LostAnswers
                     | Kind::TakeClaim
             );
-            if let Some(fault) = step.fault.filter(|_| counted) {
-                step.effects = Some(self.api.fault(fault).await?.effects.values().sum());
+            // None of these hits several replicas.
+            if let Some(fault) = step.faults.first().filter(|_| counted) {
+                step.effects = Some(self.api.fault(*fault).await?.effects.values().sum());
             }
         }
         Ok(())

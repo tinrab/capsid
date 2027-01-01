@@ -79,7 +79,7 @@ The host's disk can't fill up under a volume, because the volume has its full si
 Four [faults](/docs/reference/faults#disks) do this to a VM on purpose, and [`capsid check`](/docs/reference/check) uses them while it tests a database:
 
 - `lose-writes` keeps everything off the disks that no program synced, and then kills the VM.
-  It finds a program that answers before its sync.
+  It finds a program that answers before its sync, as [one of the example databases](/docs/guides/build-a-database-without-a-leader#when-the-power-fails) must not.
 - `disk-fail` fails every read and write of a volume.
 - `disk-full` takes its free space.
 - `disk-slow` lets it do only so many requests a second.

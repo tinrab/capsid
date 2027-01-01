@@ -112,11 +112,12 @@ pub struct Taken {
 
     pub asked: Step,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hit: Option<Hit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hits: Vec<Hit>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fault: Option<FaultId>,
+    // One for each replica that it hit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub faults: Vec<FaultId>,
 
     // Why nothing happened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -174,7 +175,7 @@ pub(crate) struct Finished<'h> {
 impl Taken {
     // Whether something was different because of it.
     fn effective(&self) -> bool {
-        self.fault.is_some() && self.refused.is_none() && self.effects != Some(0)
+        !self.faults.is_empty() && self.refused.is_none() && self.effects != Some(0)
     }
 }
 
@@ -266,7 +267,7 @@ impl Finished<'_> {
 
         let effective: Vec<_> = self.steps.iter().filter(|step| step.effective()).collect();
         if self.ledger {
-            let held = |step: &&&Taken| step.hit.is_some_and(|hit| hit.holder);
+            let held = |step: &&&Taken| step.hits.iter().any(|hit| hit.holder);
             need(
                 effective.iter().any(|step| held(&step)),
                 "no fault hit the replica that held the claim",
@@ -280,7 +281,7 @@ impl Finished<'_> {
                 need(
                     effective
                         .iter()
-                        .any(|step| step.hit.is_some_and(|hit| hit.replica == number)),
+                        .any(|step| step.hits.iter().any(|hit| hit.replica == number)),
                     &format!("no fault hit replica {}", replica.replica),
                 );
             }
@@ -445,11 +446,15 @@ impl Display for Taken {
             write!(formatter, " of the follower")?;
         }
 
-        if let Some(hit) = self.hit {
-            write!(formatter, " of {hit}")?;
-            if hit.holder {
-                write!(formatter, ", the holder")?;
+        match self.hits[..] {
+            [] => {}
+            [hit] => {
+                write!(formatter, " of {hit}")?;
+                if hit.holder {
+                    write!(formatter, ", the holder")?;
+                }
             }
+            _ => write!(formatter, " of all replicas")?,
         }
 
         match &self.split {

@@ -638,7 +638,9 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 self.gate.fault()?;
                 true
             }
-            InstanceAction::Kill { .. } => return self.kill_for_fault(),
+            InstanceAction::Kill { .. } | InstanceAction::LoseVolumes { .. } => {
+                return self.kill_for_fault();
+            }
             InstanceAction::DiskSlow { volume, per_second } => {
                 matches!(self.observed(), ObservedState::Running { .. })
                     && self.limit_volume(volume, Some(per_second)).is_ok()
@@ -692,7 +694,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
     fn undo_fault(&mut self, action: InstanceAction) -> Result<ControlFlow<()>> {
         match action {
             InstanceAction::Pause => self.gate.unfault()?,
-            InstanceAction::Kill { .. } => {}
+            InstanceAction::Kill { .. } | InstanceAction::LoseVolumes { .. } => {}
             InstanceAction::DiskSlow { volume, .. } => self.limit_volume(volume, None)?,
             InstanceAction::DiskFull { volume } => {
                 if !self.fault_disk(DiskFault::Free { device: volume }) {

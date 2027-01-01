@@ -686,6 +686,23 @@ capsid fault lose-writes [OPTIONS] <INSTANCE>
 | `--for DURATION`          | `1m`    | How long the fault lasts, at most 1h                                 |
 | `--request-id REQUEST_ID` | none    | Give the request this ID, which a retry repeats to have it done once |
 
+### capsid fault lose-volumes
+
+Kill a replica's attempt, and start the replica with empty volumes, as after the loss of its worker.
+
+```txt
+capsid fault lose-volumes [OPTIONS] <INSTANCE>
+```
+
+| Argument   | Default  | Meaning                                                                         |
+| ---------- | -------- | ------------------------------------------------------------------------------- |
+| `INSTANCE` | required | One replica as workload/NAME/ORDINAL, whose volume claims have `rebuild = true` |
+
+| Option                    | Default | Meaning                                                              |
+| ------------------------- | ------- | -------------------------------------------------------------------- |
+| `--for DURATION`          | `1m`    | How long the fault lasts, at most 1h                                 |
+| `--request-id REQUEST_ID` | none    | Give the request this ID, which a retry repeats to have it done once |
+
 ### capsid fault ledger-move
 
 Give a ledger's shard a new generation with another of its replicas sequencing.

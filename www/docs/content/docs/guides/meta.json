@@ -62,6 +62,7 @@
     "choose-a-design-for-your-database",
     "build-a-database-on-a-ledger",
     "build-a-database-that-splits-its-data",
+    "build-a-database-without-a-leader",
     "add-search-to-a-database",
     "branch-a-database",
     "test-a-database-under-faults",

@@ -7370,6 +7370,23 @@
             "attempt"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "attempt": {
+              "$ref": "#/$defs/AttemptId"
+            },
+            "kind": {
+              "const": "lose_volumes",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "attempt"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -9252,7 +9269,9 @@
           "type": "boolean"
         },
         "replaced": {
-          "type": "boolean"
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
@@ -11474,11 +11493,12 @@
           "type": "boolean"
         },
         "replaced": {
-          "items": {
-            "type": "string"
+          "additionalProperties": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
           },
-          "type": "array",
-          "uniqueItems": true
+          "type": "object"
         }
       },
       "type": "object"
@@ -16165,14 +16185,15 @@
       "properties": {
         "claimed": {
           "additionalProperties": {
-            "items": {
-              "format": "uint16",
-              "maximum": 65535,
-              "minimum": 0,
-              "type": "integer"
+            "additionalProperties": false,
+            "patternProperties": {
+              "^\\d+$": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
             },
-            "type": "array",
-            "uniqueItems": true
+            "type": "object"
           },
           "type": "object"
         },

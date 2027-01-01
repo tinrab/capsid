@@ -40,8 +40,10 @@ class Simulator:
     """A cluster with one service, `name`, whose replicas append to `ledgers`.
 
     With `program`, each replica runs it as a process of this machine, which
-    listens at `port`; `ports` has the address of each here. A replica that is to stop has `handover` seconds to answer `stopping`. The
-    cluster ends with `close()`, and with this process.
+    listens at `port`; `ports` has the address of each here. In place of the
+    directory `volume`, each finds a volume of its own. A replica that is to stop
+    has `handover` seconds to answer `stopping`. The cluster ends with `close()`,
+    and with this process.
     """
 
     def __init__(
@@ -54,6 +56,7 @@ class Simulator:
         binary: str | None = None,
         program: Sequence[str | os.PathLike[str]] = (),
         port: int | None = None,
+        volume: str | os.PathLike[str] | None = None,
     ) -> None:
         self.name = name
         command = [Cli(binary).binary, "--json", "sim", "--watch-stdin"]
@@ -64,6 +67,8 @@ class Simulator:
             command += ["--ledger", ledger]
         if port is not None:
             command += ["--port", str(port)]
+        if volume is not None:
+            command += ["--volume", os.fspath(volume)]
         if program:
             command += ["--", *map(os.fspath, program)]
         self._errors = tempfile.TemporaryFile()  # noqa: SIM115, `close` ends it

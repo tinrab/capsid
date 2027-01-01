@@ -11,6 +11,8 @@ counts a room's messages.
 replica, read back with their index from every replica, snapshots and trims, a
 holder that crashes and another replica that takes its claim, and a fork of the
 ledger that a second workload serves. `test_faults.py` tests the key-value store.
+`quorum` cuts the power of the store without a leader, and of a version that
+doesn't sync. `test_check.py` tests both stores under the other faults.
 """
 
 import collections
@@ -22,6 +24,7 @@ import sys
 import tomllib
 import uuid
 
+import planted_bugs
 from acceptance_arguments import DATABASE_IMAGE, DEFAULT_IMAGE, suite_parser
 from acceptance_http import unused_port
 from acceptance_suite import Blocked, suite
@@ -395,6 +398,15 @@ except urllib.error.HTTPError as error:
 # The suite sees trims without many writes.
 SNAPSHOT_EVERY = "10"
 
+# Every replica loses what it didn't sync, as in a power cut.
+POWER_CUT = {
+    "quiet_ms": 2000,
+    "kind": "lose_writes",
+    "target": "all",
+    "duration_ms": 4000,
+}
+POWER_CUTS = 3
+
 
 def databases(report, state, args):
     session = create_session(report, state, args)
@@ -474,9 +486,18 @@ def databases(report, state, args):
         len(everywhere[0]) == 18
         and all(found == everywhere[0] for found in everywhere),
     )
+
+    def trimmed():
+        """Whether entries are gone. A trim keeps those of the last minute, so
+        it takes more writes, and the trims after them."""
+        change = "UPDATE t SET v = ? WHERE k = 's1-1'"
+        execute(sql[1], [change, [str(uuid.uuid4())]])
+        return session.json("ledger", "tail", "sql")["first"] > 1
+
     session.wait(
-        lambda: session.json("ledger", "tail", "sql")["first"] > 1,
-        timeout=60,
+        trimmed,
+        timeout=180,
+        interval=2,
         description="a trim after a snapshot",
     )
     report.check("the holder stores snapshots and trims the ledger")
@@ -530,12 +551,56 @@ def databases(report, state, args):
     )
 
 
+def quorum(report, state, args):
+    session = create_session(report, state, args)
+    report.diagnose(session, {"quorum": ("workload", "inspect", "quorum")})
+    session.start()
+    session.import_image(DATABASE_IMAGE, "database-examples")
+    session.command("network", "create", "quorum", "--service", "quorum:8080")
+    steps = report.root / "power-cuts.jsonl"
+    steps.write_text(f"{json.dumps(POWER_CUT)}\n" * POWER_CUTS)
+
+    def without_power(name, **changes):
+        """The verdict on one version of the store."""
+        manifest = example("databases/quorum.toml", **changes)
+        session.command("deploy", write_manifest(report.root, manifest), timeout=600)
+        checked = session.execute(
+            *("--json", "check", "run", "quorum:8080", "--steps", steps),
+            *("--out", report.directory / name),
+            expected=None,
+            timeout=600,
+        )
+        assert checked.stdout, checked.stderr
+        (report.directory / name / "report.json").write_text(checked.stdout)
+        session.command("workload", "rm", "quorum", "--volumes", "--yes")
+        return json.loads(checked.stdout)["reports"][-1]["verdict"]
+
+    report.check(
+        "the store without a leader keeps its writes when all replicas lose power",
+        without_power("quorum") == "pass",
+    )
+    program = planted_bugs.write_python(
+        report.root / "unsynced", "quorum.py", planted_bugs.UNSYNCED
+    )
+    bundle = session.json("bundle", "import", program.parent)["id"]
+    report.check(
+        "a version that answers before the sync loses some",
+        without_power(
+            "unsynced",
+            argv=["python", "/unsynced/quorum.py"],
+            bundles=[{"bundle": bundle, "target": "/unsynced"}],
+        )
+        == "violation",
+    )
+
+
 CHECKS = {
     "chat": chat,
     "batch": batch,
     "platform": platform,
     "rooms": rooms,
     "databases": databases,
+    "quorum": quorum,
 }
 
 
@@ -544,8 +609,9 @@ def main():
     parser.add_argument("example", choices=sorted(CHECKS))
     add_driver_argument(parser)
     args = parser.parse_args()
-    # The chat rooms run in Firecracker, and the other examples under gVisor.
-    requires = prerequisites if args.example in ("rooms", "databases") else runsc
+    # These run in Firecracker, and the other examples under gVisor.
+    virtual_machines = args.example in ("rooms", "databases", "quorum")
+    requires = prerequisites if virtual_machines else runsc
     with suite(args, requires=requires, example=args.example) as report:
         CHECKS[args.example](report, report.state(), args)
         report.succeed()

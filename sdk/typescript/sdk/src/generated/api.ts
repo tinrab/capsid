@@ -1488,6 +1488,9 @@ export type InstanceAction = {
 } | {
   attempt: AttemptId;
   kind: "lose_writes";
+} | {
+  attempt: AttemptId;
+  kind: "lose_volumes";
 };
 
 export type InstanceFault = {
@@ -1890,7 +1893,7 @@ export type MountStatus = {
 export type MountedVolume = {
   path: string;
   read_only: boolean;
-  replaced: boolean;
+  replaced: number;
 };
 
 export type MoveReason = "assign" | "rebalance" | "failover" | "drain";
@@ -2351,7 +2354,7 @@ export type QuotaBudget = {
 
 export type RebuildableVolumes = {
   leased?: boolean;
-  replaced?: string[];
+  replaced?: Record<string, number>;
 };
 
 export type ReconcilerKind = {
@@ -3318,7 +3321,7 @@ export type WorkerRejection = {
 };
 
 export type Workload = {
-  claimed?: Record<string, number[]>;
+  claimed?: Record<string, Record<string, never>>;
   created_by?: Principal | null;
   desired_replicas: number;
   disruption?: Disruption;
