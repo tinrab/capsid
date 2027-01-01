@@ -3,10 +3,12 @@
 
 The kv store keeps its promises under the faults of two seeds, while its replicas
 are killed after a trim, while its holder is cut off and killed again and again,
-and while its shards are split. The search index follows the store, and has all
-of it after each run. The store without a leader keeps its promises too, also
-after a replica lost its volume. Then each version in `planted_bugs.py`, which has
-one mistake, has to give a violation.
+and while its shards are split. The small store in Python keeps them while its
+holder is cut off. The search index follows the kv store, and has all of it after
+each run. The store without a leader keeps its promises too, also after a replica
+lost its volume, and so does the booking service in Go, whose ledger nobody claims.
+Then each version in `planted_bugs.py`, which has one mistake, has to give a
+violation.
 """
 
 import concurrent.futures
@@ -50,6 +52,11 @@ CUTS = steps(
         {"kind": "kill", "target": "holder"},
     )
     * 10
+)
+
+# The holder doesn't answer whoever forwarded a write, for longer than they wait.
+LONG_CUTS = steps(
+    *({"kind": "partition", "target": "holder", "duration_ms": 4000},) * 6
 )
 
 # A shard is split while one replica hears late of everything.
@@ -124,6 +131,7 @@ FOUND_BY = {
     "a-snapshot-claims-more-than-it-has": KILLS,
     "ignores-the-snapshot-behind-a-trim": KILLS,
     "forwards-a-write-again": CUTS,
+    "a-write-that-may-have-happened-is-refused": LONG_CUTS,
     "the-position-before-the-entries": INDEX_KILLS,
     "reads-the-halves-before-the-whole": INDEX_CUTS,
     "a-read-leaves-the-older-copy": DELAYS,
@@ -138,13 +146,14 @@ image = "sim"
 restart = "on_failure"
 egress = "none"
 argv = {argv}
+environment = {{ SEARCH_LEDGER = "kv" }}
 ledgers = [{{ name = "kv", access = "read", reader = "search" }}]
 """
 
 
 def main():
     args = suite_parser(__doc__, "capsid").parse_args()
-    with suite(args, requires=lambda: tools("node", "pnpm")) as report:
+    with suite(args, requires=lambda: tools("node", "pnpm", "go")) as report:
         build = ["pnpm", "--filter", "@capsidjs/sdk", "build"]
         subprocess.run(build, cwd=REPO, check=True, capture_output=True, timeout=120)
 
@@ -185,6 +194,15 @@ def main():
                 name, chosen, seeds, "check", "sim", *simulated, program=program
             )
 
+        def check_small(name, bug, chosen, seeds):
+            """Checks one version of the small store in Python."""
+            program = planted_bugs.write_python(report.root / name, "store.py", bug)
+            simulated = ("--name", "store", "--port", "8080", "--ledger", "store")
+            return check(
+                *(name, chosen, seeds, "check", "sim", *simulated),
+                program=["--", sys.executable, program],
+            )
+
         def check_index(name, bug, chosen, seeds):
             """Checks one version of the search index beside the store."""
             index = planted_bugs.write_python(report.root / name, "search.py", bug)
@@ -217,20 +235,41 @@ def main():
                 program=["--", sys.executable, program],
             )
 
+        def check_booking(name, _bug, chosen, seeds):
+            """Checks the booking service, which is a program in Go."""
+            (report.root / name).mkdir()
+            program = report.root / name / "booking"
+            subprocess.run(
+                ["go", "build", "-o", program, "."],
+                cwd=planted_bugs.EXAMPLES / "booking",
+                check=True,
+                capture_output=True,
+                timeout=120,
+            )
+            simulated = ("--name", "booking", "--port", "8080", "--ledger", "booking")
+            return check(
+                *(name, chosen, seeds, "check", "sim", *simulated),
+                program=["--", "env", "BOOKING_CHECK=1", program],
+            )
+
         versions = {
             "the-store-with-seeds": (check_store, None, None, 2),
             "the-store-with-kills": (check_store, None, KILLS, 1),
             "the-store-with-cuts": (check_store, None, CUTS, 1),
             "the-store-with-splits": (check_store, None, SPLITS, 1),
+            "the-small-store-with-seeds": (check_small, None, None, 2),
+            "the-small-store-with-cuts": (check_small, None, LONG_CUTS, 1),
             "the-index-with-seeds": (check_index, None, None, 1),
             "the-index-with-kills": (check_index, None, INDEX_KILLS, 1),
             "the-index-with-cuts": (check_index, None, INDEX_CUTS, 1),
+            "the-bookings-with-seeds": (check_booking, None, None, 1),
             "the-quorum-with-seeds": (check_quorum, None, None, 2),
             "the-quorum-with-delays": (check_quorum, None, DELAYS, 1),
             "the-quorum-with-losses": (check_quorum, None, LOSSES, 1),
         }
         for run, bugs in (
             (check_store, planted_bugs.BUGS),
+            (check_small, planted_bugs.SMALL_BUGS),
             (check_index, planted_bugs.SEARCH_BUGS),
             (check_quorum, planted_bugs.QUORUM_BUGS),
         ):

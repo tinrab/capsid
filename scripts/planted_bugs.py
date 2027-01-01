@@ -3,8 +3,9 @@
 Every mistake is one that databases have had. It replaces text that occurs once
 in the example or in what it uses of its SDK, so a change to either that the
 mistake doesn't fit anymore stops the suite. `BUGS` are of the store in `kv.ts`,
-`SEARCH_BUGS` of the index in `search.py`, which follows it, and `QUORUM_BUGS` of
-the store without a leader in `quorum.py`.
+and its keys in `keys.ts`, `SMALL_BUGS` of the store in `store.py`, `SEARCH_BUGS` of
+the index in `search.py`, which follows a store, and `QUORUM_BUGS` of the store
+without a leader in `quorum.py`.
 """
 
 import dataclasses
@@ -14,8 +15,11 @@ from pathlib import Path
 from repository import REPO
 
 STORE = "kv.ts"
+KEYS = "keys.ts"
 LEDGER = "ledger.js"
 REPLICA = "replica.js"
+
+SMALL = "store.py"
 
 SEARCH = "search.py"
 READER = "reader.py"
@@ -88,7 +92,7 @@ BUGS = [
     ),
     Bug(
         "applies-the-end-of-a-snapshot-again",
-        STORE,
+        KEYS,
         {
             "this.index = snapshot.index;": (
                 "this.index = Math.max(snapshot.index - 20, 0);"
@@ -191,11 +195,31 @@ BUGS = [
     ),
     Bug(
         "leaves-the-idempotency-keys-behind",
-        STORE,
+        KEYS,
         {
             "this.fill([...parent.items], [...parent.requests]);": (
                 "this.fill([...parent.items], []);"
             )
+        },
+    ),
+]
+
+
+# The two mistakes that the guide about `capsid check` starts with.
+SMALL_BUGS = [
+    Bug(
+        "a-copy-answers-at-once",
+        SMALL,
+        {"            shard.barrier(TIMEOUT)\n": "            pass\n"},
+    ),
+    Bug(
+        "a-write-that-may-have-happened-is-refused",
+        SMALL,
+        {
+            "return self.reply(504, str(error))": "return self.reply(503, str(error))",
+            'self.reply(504, f"nobody knows whether this was done: {error}")': (
+                "self.reply(503, str(error))"
+            ),
         },
     ),
 ]
@@ -262,6 +286,7 @@ def write(directory: Path, bug: Bug | None = None) -> Path:
     sdk = directory / "node_modules/@capsidjs/sdk"
     shutil.copytree(TYPESCRIPT_SDK / "dist", sdk / "dist")
     shutil.copy(TYPESCRIPT_SDK / "package.json", sdk)
+    shutil.copy(EXAMPLES / KEYS, directory)
     return _plant(directory / STORE, sdk / "dist/guest", bug)
 
 
@@ -273,10 +298,11 @@ def write_python(directory: Path, name: str, bug: Bug | None = None) -> Path:
 
 
 def _plant(program: Path, sdk: Path, bug: Bug | None) -> Path:
-    """Copies the example, and makes the mistake in it or in its SDK."""
+    """Copies the example, and makes the mistake in its files or in its SDK."""
     shutil.copy(EXAMPLES / program.name, program)
     if bug is not None:
-        path = program if bug.file == program.name else sdk / bug.file
+        beside = program.parent / bug.file
+        path = beside if beside.exists() else sdk / bug.file
         text = path.read_text()
         for right, wrong in bug.edits.items():
             if text.count(right) != 1:

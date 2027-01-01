@@ -1,21 +1,23 @@
-"""Full-text search over the `kv` store, or over the store on `KV_LEDGER`.
+"""Full-text search over the values of a key-value store.
 
-It is a named reader of the store's ledger: it reads the entries of every shard,
-as the replicas of `kv.ts` do, and keeps the words of each value in a SQLite
-database, with its position in each shard. Both change in one transaction, so
-after a crash the index has all entries through its positions and none after
-them. An index that is lost starts from the snapshots of the shards.
+It is a named reader of the store's ledger, `SEARCH_LEDGER`: it reads the entries
+of every shard, as the replicas of the store do, and keeps the words of each value
+in a SQLite database, with its position in each shard. Both change in one
+transaction, so after a crash the index has all entries through its positions and
+none after them. An index that is lost starts from the snapshots of the shards.
 
 The index is some milliseconds behind the store. The ledger keeps the entries
 that it hasn't read, up to `hold_mib` in each shard. If there are more, the index
 takes the latest snapshot in the place of all that it has of that shard, since a
 snapshot doesn't say which keys were removed.
 
+It can follow `store.py`, whose ledger has one shard, and `kv.ts`, which has more.
+
     GET /search?q=WORDS&limit=N   the keys with all these words, best first
     GET /kv/KEY                   the value, as the index has it
     POST /crash                   ends the process at once
 
-`capsid check run kv:8080 --follower search:8080` compares it with the store.
+`capsid check run store:8080 --follower search:8080` compares it with the store.
 """
 
 import contextlib
@@ -31,7 +33,7 @@ from collections.abc import Iterator
 import capsidpy
 
 PORT = int(os.environ.get("SEARCH_PORT", "8080"))
-LEDGER = os.environ.get("KV_LEDGER", "kv")
+LEDGER = os.environ.get("SEARCH_LEDGER", "store")
 FILE = os.environ.get("SEARCH_FILE", "/var/lib/search/index.sqlite")
 MAX_LIMIT = 100
 
@@ -108,7 +110,7 @@ class Index:
                 self.db.execute(CHANGES[change["op"]], values)
 
     def restore(self, shard: capsidpy.ListedShard, snapshot: capsidpy.Snapshot) -> None:
-        # The keys of a shard are in its note, as `kv.ts` writes it.
+        # A store with more than one shard says in the note of each which keys it has.
         keys = json.loads(shard.note) if shard.note else {"from": "", "to": None}
         items = json.loads(snapshot.data)["items"]
         with self.moving(shard, snapshot.index):
@@ -116,10 +118,7 @@ class Index:
                 "DELETE FROM docs WHERE key >= :from AND (:to IS NULL OR key < :to)",
                 keys,
             )
-            self.db.executemany(
-                CHANGES["put"],
-                ({"key": key, "value": item["value"]} for key, item in items),
-            )
+            self.db.executemany(CHANGES["put"], items)
 
 
 index = Index(FILE)

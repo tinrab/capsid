@@ -9,6 +9,7 @@ image = "database-examples"
 restart = "on_failure"
 egress = "none"
 argv = ["python", "/app/search.py"]
+environment = { SEARCH_LEDGER = "kv" }
 ledgers = [{ name = "kv", access = "read", reader = "search" }]
 
 [resources]

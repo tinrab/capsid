@@ -311,9 +311,9 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 ### Other directories
 
 - `guest/`: guest-side scripts and probes that the fixtures install.
-- `examples/`: manifests and images for services, jobs, the ledger examples, the databases on ledgers, the crawler swarm, an agent beside its browser, a chat model, a batch of embeddings, Blender scripts, and a provider with customers.
+- `examples/`: manifests and images for services, jobs, the ledger examples, the databases on ledgers, with a booking service in Go among them, the crawler swarm, an agent beside its browser, a chat model, a batch of embeddings, Blender scripts, and a provider with customers.
 - `scripts/`: fixture builders, the suite runner, and the acceptance suites with their shared modules.
-  `planted_bugs.py` makes versions of the key-value store, the search index, and the store without a leader in `examples/databases` with one mistake each, which `test_check.py` wants `capsid check` to find.
+  `planted_bugs.py` makes versions of the databases in `examples/databases` with one mistake each, which `test_check.py` wants `capsid check` to find.
   `release.py` packs a release, and fills in `install.sh.in`, the script that people install it with; `try_release.sh` installs, uses, and removes one on a machine that is thrown away.
 - `nix/`: the test VM, the kernel's configuration, and in `third-party.nix` the programs in a release that others wrote, with the libraries linked into them, from which their licenses and sources are collected.
 - `about.toml` and `about.hbs`: the licenses that crates in a release may have, and the page that `cargo about` writes of them.
@@ -322,7 +322,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `sdk/typescript`: the TypeScript packages published under `@capsidjs`: `sdk`, the client of the HTTP API with `@capsidjs/sdk/guest` for programs in a sandbox and `@capsidjs/sdk/protocol` for fakes that answer it, whose types `scripts/generate.ts` writes from `schema/api.json`; `testing`, a fake daemon on a Unix socket and the start of `capsid sim`, for the tests of programs that use the SDK; and `script`, the types of a script's handlers, `env`, and `ctx`.
   They are ESM with no runtime dependencies, built with `tsc`; `just test-typescript-sdk` runs them against a daemon; their compiler, lint, and format settings are in `sdk/typescript` itself.
 - The root is a pnpm and Turborepo workspace of `www/docs`, the packages in `sdk/typescript`, `crates/capsid-screen/viewer`, `examples/databases`, and `examples/scripts/typed`; run `pnpm install`, `pnpm build`, `pnpm lint`, and `pnpm typecheck` from the root.
-  Node and pnpm come from the host.
+  Node and pnpm come from the host, as does the Go with which `test_check.py` builds the booking service.
   `www/docs` is the documentation site, built with Fumadocs on TanStack Start; its pages are MDX files in `www/docs/content/docs`, and `pnpm lint` (Oxlint), `pnpm format` (Oxfmt), and `pnpm typecheck` check it.
   It has tabs for getting started and concepts, guides, reference, and architecture; `www/docs/README.md` says what belongs in each and how to write it.
   `pnpm deploy:production` deploys it with Alchemy to a Cloudflare Worker at `capsid.rabzelj.com`, as `www/docs/README.md` describes.

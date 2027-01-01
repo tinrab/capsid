@@ -40,7 +40,10 @@ import { setTimeout } from 'node:timers/promises';
 
 import { Busy, InvalidInput, TimedOut } from '@capsidjs/sdk';
 import { NotHolder, UnknownOutcome, guest } from '@capsidjs/sdk/guest';
-import type { Entry, ListedLedgerShard, ReplicaShard, Snapshot, State } from '@capsidjs/sdk/guest';
+import type { ReplicaShard } from '@capsidjs/sdk/guest';
+
+import { Keys, inside, rangeOf } from './keys.ts';
+import type { Change, Range } from './keys.ts';
 
 const PORT = Number(process.env.KV_PORT ?? '8080');
 const LEDGER = process.env.KV_LEDGER ?? 'kv';
@@ -52,7 +55,6 @@ const FORWARDED = 'x-kv-forwarded';
 const REQUEST = 'idempotency-key';
 // What the holder reads of a request beside its URL and body.
 const PASSED = ['if-match', 'if-none-match', REQUEST];
-const REQUEST_TTL_MS = 10 * 60_000;
 const MAX_LIMIT = 1000;
 const FORWARD_TIMEOUT_MS = 60_000;
 // How often a request that did nothing is tried, while a shard moves.
@@ -62,145 +64,10 @@ const READ_TIMEOUT = 10;
 // What a connection fails with before it carried anything.
 const UNREACHED = new Set(['EAI_AGAIN', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENOTFOUND']);
 
-// The keys of a shard, from `from` to before `to`. Its note has them as JSON, and
-// shard 0, which has no note, starts with every key.
-interface Range {
-  from: string;
-  to: string | null;
-}
-
-// What an entry says.
-interface Change {
-  op: 'put' | 'add' | 'delete';
-  key: string;
-  value: string;
-  request?: string;
-}
-
-// Entries of two shards can have the same index, so a version has both.
-interface Item {
-  value: string;
-  version: string;
-}
-
-// What a request changed, the version it made, and when.
-interface Done {
-  key: string;
-  version: string;
-  at: number;
-}
-
 interface Answer {
   status: number;
   text?: string;
   version?: string;
-}
-
-function rangeOf({ note }: ListedLedgerShard): Range {
-  return note ? (JSON.parse(note) as Range) : { from: '', to: null };
-}
-
-function inside({ from, to }: Range, key: string): boolean {
-  return key >= from && (to === null || key < to);
-}
-
-class Keys implements State {
-  readonly shard: number;
-
-  readonly range: Range;
-
-  index = 0;
-
-  bytes = 0;
-
-  items = new Map<string, Item>();
-
-  // The newest requests, oldest first.
-  requests = new Map<string, Done>();
-
-  constructor(listed: ListedLedgerShard, parent?: Keys) {
-    this.shard = listed.shard;
-    this.range = rangeOf(listed);
-    if (parent !== undefined) {
-      this.fill([...parent.items], [...parent.requests]);
-    }
-  }
-
-  private fill(items: [string, Item][], requests: [string, Done][]) {
-    this.items = new Map(items.filter(([key]) => inside(this.range, key)));
-    this.requests = new Map(requests.filter(([, { key }]) => inside(this.range, key)));
-    this.bytes = 0;
-    for (const [key, { value }] of this.items) {
-      this.bytes += key.length + value.length;
-    }
-  }
-
-  applied(): number {
-    return this.index;
-  }
-
-  apply(entries: Entry[], index: number): void {
-    for (const entry of entries) {
-      this.change(JSON.parse(entry.data.toString()) as Change, entry);
-    }
-    // By the ledger's clock, so that every copy forgets the same.
-    const oldest = (entries.at(-1)?.committed_at ?? 0) - REQUEST_TTL_MS;
-    for (const [request, { at }] of this.requests) {
-      if (at >= oldest) {
-        break;
-      }
-      this.requests.delete(request);
-    }
-    this.index = index;
-  }
-
-  version(index: number): string {
-    return `${this.shard}.${index}`;
-  }
-
-  private change({ op, key, value, request }: Change, { index, committed_at: at }: Entry): void {
-    const version = this.version(index);
-    const before = this.items.get(key);
-    if (before !== undefined) {
-      this.bytes -= key.length + before.value.length;
-    }
-    if (op === 'delete') {
-      this.items.delete(key);
-    } else {
-      const item = { value: (op === 'add' ? (before?.value ?? '') : '') + value, version };
-      this.items.set(key, item);
-      this.bytes += key.length + item.value.length;
-    }
-    if (request !== undefined) {
-      this.requests.set(request, { key, version, at });
-    }
-  }
-
-  snapshot(): Uint8Array {
-    return Buffer.from(JSON.stringify({ items: [...this.items], requests: [...this.requests] }));
-  }
-
-  restore(snapshot: Snapshot): void {
-    const { items, requests } = JSON.parse(snapshot.data.toString()) as {
-      items: [string, Item][];
-      requests: [string, Done][];
-    };
-    this.fill(items, requests);
-    this.index = snapshot.index;
-  }
-
-  // The key at which a half of the shard's bytes comes before.
-  middle(): string | undefined {
-    const keys = [...this.items.keys()].toSorted();
-    let before = 0;
-    for (const [position, key] of keys.entries()) {
-      if (position > 0 && before >= this.bytes / 2) {
-        return key;
-      }
-      before += key.length + (this.items.get(key)?.value.length ?? 0);
-    }
-    return keys.length > 1 ? keys[keys.length - 1] : undefined;
-  }
 }
 
 type Shard = ReplicaShard<Keys>;
