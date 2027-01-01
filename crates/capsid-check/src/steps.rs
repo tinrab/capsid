@@ -1,6 +1,10 @@
 use std::{fmt, iter, str::FromStr};
 
-use capsid_core::{is_default, named_enum, random::Rng, units::SECOND_MS};
+use capsid_core::{
+    is_default, named_enum,
+    random::Rng,
+    units::{MINUTE_MS, SECOND_MS},
+};
 use capsid_model::{Validate as _, fault};
 use serde::{Deserialize, Serialize};
 
@@ -32,8 +36,9 @@ const FOLLOWER_TURN: u32 = 3;
 
 const FOLLOWER_KINDS: [Kind; 2] = [Kind::Kill, Kind::ApiPartition];
 
-// A run that is shorter may have no time for its first step.
-pub(crate) const MIN_SEEDED_MS: u64 = 45 * SECOND_MS;
+// A run that is shorter may have no time for two steps, of which the second can
+// split a shard.
+pub(crate) const MIN_SEEDED_MS: u64 = MINUTE_MS;
 
 // How often a step hits the holder, in percent.
 const AIM: u64 = 70;

@@ -24,7 +24,7 @@ pub(crate) struct CheckArgs {
         value_name = "TIME",
         value_parser = parse::duration,
         default_value = "2m",
-        help = "About how long each run takes, 45s to 1h; with --steps, as long as these say"
+        help = "About how long each run takes, 1m to 1h; with --steps, as long as these say"
     )]
     duration: Duration,
 

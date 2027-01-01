@@ -38,6 +38,12 @@ STEPS = [
     {"kind": "api_partition", "target": "follower", "split_ms": 2000, **LASTING},
 ]
 
+# The claim passes on, and its new holder is killed.
+MAJORITY_STEPS = [
+    {"kind": "take_claim", "quiet_ms": 3000, "duration_ms": 14_000},
+    {"kind": "kill", "target": "holder", "quiet_ms": 3000},
+]
+
 # Time for an update, and one step, which a check needs.
 UPDATE_STEPS = [{"kind": "ledger_move", "quiet_ms": 120_000}]
 
@@ -139,7 +145,7 @@ def main():
         # Two of its replicas are a majority.
         cut = next(node for node in moved["replicas"] if node != moved["sequencer"])
         session.command("fault", "ledger-replica", "kv", "--node", cut, "--for", "60s")
-        checked = check("two-replicas", "--for", "45s")
+        checked = with_steps("two-replicas", MAJORITY_STEPS)
         report.check(
             "the store works while the sequencer can't reach one replica",
             checked["verdict"] == "pass",

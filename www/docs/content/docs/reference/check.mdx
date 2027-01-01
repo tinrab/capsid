@@ -69,7 +69,7 @@ A database with another protocol needs a small program that translates these req
 ## Faults
 
 A run starts with 5 quiet seconds.
-Then one step follows another, each a [fault](/docs/reference/faults) that hits one replica or all of them, until `--for` is over, which is at least 45 seconds.
+Then one step follows another, each a [fault](/docs/reference/faults) that hits one replica or all of them, until `--for` is over, which is at least a minute.
 After each step, the check waits until every replica answers a read and one takes a write.
 
 | `kind`          | What happens                                                                                |
