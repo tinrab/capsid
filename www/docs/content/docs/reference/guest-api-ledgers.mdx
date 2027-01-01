@@ -17,21 +17,21 @@ curl -s http://127.0.0.1:7377/v1/ledgers/orders/tail
 ## Routes
 
 Every input is in the query, except entries, snapshots, and the data of a claim, which are the body.
-**ID** means that the request needs an `x-capsid-request-id`.
+**ID** means that the request takes an `x-capsid-request-id`, with which you can [send it again](#retries).
 Every route in this table also takes `shard`, which is 0 by default.
 
-| Route                                  | Input                                                   | Returns                                                               |
-| -------------------------------------- | ------------------------------------------------------- | --------------------------------------------------------------------- |
-| `GET /v1/ledgers`                      |                                                         | The sandbox's ledgers, each with `name`, `access`, and `assign`       |
-| `POST /v1/ledgers/NAME/entries`        | **ID.** The entry; optionally `expect_next` and `epoch` | `index`, `epoch`, and `generation`                                    |
-| `GET /v1/ledgers/NAME/entries`         | Optionally `from`, `limit`, and `wait_ms`               | A page of [entries](#entries)                                         |
-| `GET /v1/ledgers/NAME/tail`            |                                                         | [Where the ledger stands](#tail)                                      |
-| `POST /v1/ledgers/NAME/claim`          | **ID.** Optionally the holder's data and `expect_next`  | The new `epoch`, the `index` of the claim's entry, and `generation`   |
-| `POST /v1/ledgers/NAME/release`        | **ID.** `epoch`                                         | The new `epoch`, the `index` of the release's entry, and `generation` |
-| `PUT /v1/ledgers/NAME/snapshots/INDEX` | **ID.** The snapshot; optionally `epoch`                | The [snapshot's description](#snapshots)                              |
-| `GET /v1/ledgers/NAME/snapshots`       |                                                         | The descriptions of the snapshots that the ledger keeps, oldest first |
-| `GET /v1/ledgers/NAME/snapshots/INDEX` | `INDEX` can be `latest`                                 | The snapshot's bytes                                                  |
-| `POST /v1/ledgers/NAME/trim`           | `through`; optionally `epoch`                           | `first`, the first index left, and `generation`                       |
+| Route                                  | Input                                                   | Returns                                                                                          |
+| -------------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `GET /v1/ledgers`                      |                                                         | The sandbox's ledgers, each with `name` and `access`, and a service's with `assign` and `reader` |
+| `POST /v1/ledgers/NAME/entries`        | **ID.** The entry; optionally `expect_next` and `epoch` | `index`, `epoch`, and `generation`                                                               |
+| `GET /v1/ledgers/NAME/entries`         | Optionally `from`, `limit`, and `wait_ms`               | A page of [entries](#entries)                                                                    |
+| `GET /v1/ledgers/NAME/tail`            |                                                         | [Where the ledger stands](#tail)                                                                 |
+| `POST /v1/ledgers/NAME/claim`          | **ID.** Optionally the holder's data and `expect_next`  | The new `epoch`, the `index` of the claim's entry, and `generation`                              |
+| `POST /v1/ledgers/NAME/release`        | **ID.** `epoch`                                         | The new `epoch`, the `index` of the release's entry, and `generation`                            |
+| `PUT /v1/ledgers/NAME/snapshots/INDEX` | **ID.** The snapshot; optionally `epoch`                | The [snapshot's description](#snapshots)                                                         |
+| `GET /v1/ledgers/NAME/snapshots`       |                                                         | The descriptions of the snapshots that the ledger keeps, oldest first                            |
+| `GET /v1/ledgers/NAME/snapshots/INDEX` | `INDEX` can be `latest`                                 | The snapshot's bytes                                                                             |
+| `POST /v1/ledgers/NAME/trim`           | `through`; optionally `epoch`                           | `first`, the first index left, and `generation`                                                  |
 
 | Parameter     | Default  | Range       | Meaning                                           |
 | ------------- | -------- | ----------- | ------------------------------------------------- |
@@ -257,12 +257,13 @@ If the holder stops before step 3, the shard stays as it is.
 Successors that weren't named in an end are removed once the shard has another epoch, so create new ones after a new claim.
 
 To merge or to stop using a shard, end it without successors.
+Store what you still need of it somewhere else first, since Capsid removes the shard an hour later.
 
 A successor starts without entries.
 What it takes over from its parent comes from the parent's snapshot and entries, which stay until every successor has a snapshot of its own.
 A successor needs that snapshot before it can end.
 Capsid removes an ended shard an hour after its successors have their snapshots, and in a cluster with backups once one of them has these too.
-If a [named reader](#named-readers) hasn't read the shard to its end, it stays for up to a day more.
+If a [named reader](#named-readers) hasn't read the shard to its end, it stays for up to a day instead of the hour.
 
 ### The shards of each replica
 
@@ -374,6 +375,7 @@ Each line of the answer has `append`, the position of the entry in the request f
 
 The entries for one shard are written in their order, up to the first that fails.
 Between shards, nothing is promised: one can take its entries while another refuses them.
+All entries for one shard in one request count as one append towards its rate.
 With `accept: application/x-ndjson`, `read` also answers in lines, one for each shard, whose entries have `data` or `data_base64`.
 
 ## Failures
@@ -383,7 +385,7 @@ A write that fails answers with more than other failures do:
 ```json
 {
   "failure": "conflict",
-  "reason": "epoch 3 is stale; the ledger's epoch is 4",
+  "reason": "epoch 3 is stale; the shard's epoch is 4",
   "done": "no",
   "cause": "epoch",
   "next": 182,
@@ -419,12 +421,12 @@ A write waits up to 30 seconds for a majority, so set a longer timeout.
 
 These statuses come without a `cause`:
 
-| Status | `done`    | Meaning                                                                                                                                                                                               |
-| ------ | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 429    | `no`      | The ledger got more appends in a second than the profile's `ledger_append_rate`, 200 by default. `retry_after_ms` says how long to wait. Without that field, a budget for ledgers is used up          |
-| 503    | `no`      | No worker serves the ledger yet, for example right after its creation or during a fork, or it is [stopped](/docs/architecture/segment-log#when-entries-are-missing). Try again                        |
-| 504    | `unknown` | No majority answered in time                                                                                                                                                                          |
-| 507    | `no`      | The ledger reached its `max_mib`, or the project its ledger quota. Claims, snapshots, trims, reads, and releases still work, but only the holder can store a snapshot and trim once there was a claim |
+| Status | `done`    | Meaning                                                                                                                                                                                                             |
+| ------ | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 429    | `no`      | The shard got more appends in a second than the profile's `ledger_append_rate`, 200 by default. `retry_after_ms` says how long to wait. Without that field, a budget for ledgers is used up                         |
+| 503    | `no`      | No worker serves the ledger yet, for example right after its creation or during a fork, or it is [stopped](/docs/architecture/segment-log#when-entries-are-missing). Try again                                      |
+| 504    | `unknown` | No majority answered in time                                                                                                                                                                                        |
+| 507    | `no`      | The shard reached the ledger's `max_mib`, or the project its ledger quota. Claims, snapshots, trims, reads, releases, and ends still work, but only the holder can store a snapshot and trim once there was a claim |
 
 ## Retries
 

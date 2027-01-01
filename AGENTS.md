@@ -158,7 +158,6 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Its `cut` and `courier` modules are for a worker, which reads a file in pieces and carries each with a pass that the leader made: a signed URL and the key of that piece alone.
 - `capsid-screen`: the screens of sandboxes, which are VNC servers on their port 5900: a VNC client for pictures, clicks, and keys, which takes only the raw encoding and checks every size a guest sends, the page that shows a screen, and the bridge between the page's WebSocket and the port, which for someone who may only watch follows both directions in `viewing`: their input ends the connection, and what is copied on the screen doesn't reach them.
   The page inlines noVNC, which the pnpm package in `viewer/` bundles into `src/viewer.html`; `just lint` checks that the two match.
-
 - `capsid-check`: the driver of `capsid check run` and `capsid check sim`, which tests a database that runs on Capsid: `clients` that use it at every replica through the HTTP requests in `contract`, `keys` the keys that they use, `follower` the service that shows what the database has later, such as a search index, `steps` of faults from a seed or a file, which `nemesis` makes through the project's API, and the `report` with its verdict, over the history that `capsid-history` checks.
 
 ### Storage and errors
@@ -189,7 +188,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Its `volumes::growth` module gives volumes a larger size, which the next start applies, and `volumes::usage` keeps in the leader's memory how full they are.
   Its `relocations` module hands an instance to another worker under its own ID, with the copies of its volumes from `volumes::spares`, and `dispatch::departures` keeps what the worker it left still has to remove.
   Its `ledgers` module keeps the shards of ledgers in `shards`, with what workers follow of them, in `lineage` how shards follow one another and when one goes, in `assignment` which replica of a service should have each shard, in `readers` how far each named reader is, which trims wait for, and in `forks` the forks of ledgers.
-  Its `ledgers::keys` keeps each shard's data key, sealed by its project's key, which the leader gives only to the workers that keep its replicas.
+  Its `ledgers::keys` keeps each ledger's data key, sealed by its project's key, from which the leader derives a key for each shard, and gives that one only to the workers that keep the shard's replicas.
   Its `dispatch::adoption` module takes in the inventories of workers after a restore or a rebuild: it adopts what the leader and the worker both know, and stops or gives up the rest.
   Its `checkpoints::keys` keeps each checkpoint's data key, sealed by its project's key, which the leader gives only to the worker that captures or restores the checkpoint; `volumes::keys` keeps the keys of Firecracker volumes the same way, named by the volumes, backups, and checkpoints that hold their ciphertext, and gives one only to the worker that holds the volume for an instance there that mounts it.
   Its `authorities` module keeps projects' certificate authorities, with the newest root's key sealed by the project's key, and issues their certificates.

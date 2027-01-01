@@ -381,7 +381,7 @@ During every second fault, it also asks the store to split a shard.
 At the end, it looks for an order of all operations that explains every answer:
 
 ```sh
-capsid check run kv:8080
+capsid check run kv:8080 --for 1m
 ```
 
 ```txt

@@ -45,21 +45,21 @@ capsid check sim [OPTIONS] --port <PORT> -- <PROGRAM>...
 | ------------ | -------- | ---------------------------------------------------- |
 | `PROGRAM...` | required | What each replica runs, as a process of this machine |
 
-| Option                | Default  | Values    | Meaning                                                                                                                         |
-| --------------------- | -------- | --------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `--name NAME`         | `app`    |           | The name of the service, whose replicas reach each other as `NAME:PORT` and `0.NAME:PORT`                                       |
-| `--port PORT`         | required | 1 or more | The port at which every replica answers its clients                                                                             |
-| `--replicas REPLICAS` | `3`      | 1 or more | How many replicas the service has                                                                                               |
-| `--ledger LEDGER`     | none     |           | The ledger that the database keeps its data in; the replicas reach the one that holds its claim as `holder.NAME:PORT`           |
-| `--bucket BUCKET`     | none     |           | A bucket that every replica may read and write; repeat for several                                                              |
-| `--workers WORKERS`   | `3`      | 1 or more | How many workers to simulate                                                                                                    |
-| `--volume PATH`       | none     |           | A directory of this machine in whose place each replica finds a volume of its own, which `capsid fault lose-volumes` empties    |
-| `--for TIME`          | `2m`     |           | About how long each run takes, 1m to 1h; with `--steps`, as long as these say                                                   |
-| `--seed SEED`         | none     |           | What the operations and the faults follow from; a random one unless set                                                         |
-| `--seeds COUNT`       | `1`      | 1 to 1000 | How many runs to make, each with the next seed; the first that finds a violation or gets stuck is the last                      |
-| `--steps FILE`        | none     |           | The faults to inject instead of those of the seed, one JSON object on each line, as in the `steps-SEED.jsonl` of an earlier run |
-| `--clients CLIENTS`   | `8`      | 1 to 64   | How many clients use the database at once                                                                                       |
-| `--out DIRECTORY`     | none     |           | Where the history and the steps of each run go; without it they are kept only if a run finds something                          |
+| Option                | Default  | Values    | Meaning                                                                                                                                            |
+| --------------------- | -------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--name NAME`         | `app`    |           | The name of the service, whose replicas reach each other as `NAME:PORT` and `0.NAME:PORT`                                                          |
+| `--port PORT`         | required | 1 or more | The port at which every replica answers its clients                                                                                                |
+| `--replicas REPLICAS` | `3`      | 1 or more | How many replicas the service has                                                                                                                  |
+| `--ledger LEDGER`     | none     |           | The ledger that the database keeps its data in; the replicas reach the one that holds its claim as `holder.NAME:PORT`                              |
+| `--bucket BUCKET`     | none     |           | A bucket that every replica may read and write; repeat for several                                                                                 |
+| `--workers WORKERS`   | `3`      | 1 or more | How many workers to simulate                                                                                                                       |
+| `--volume PATH`       | none     |           | The absolute path of a directory of this machine, in whose place each replica finds a volume of its own, which `capsid fault lose-volumes` empties |
+| `--for TIME`          | `2m`     |           | About how long each run takes, 1m to 1h; with `--steps`, as long as these say                                                                      |
+| `--seed SEED`         | none     |           | What the operations and the faults follow from; a random one unless set                                                                            |
+| `--seeds COUNT`       | `1`      | 1 to 1000 | How many runs to make, each with the next seed; the first that finds a violation or gets stuck is the last                                         |
+| `--steps FILE`        | none     |           | The faults to inject instead of those of the seed, one JSON object on each line, as in the `steps-SEED.jsonl` of an earlier run                    |
+| `--clients CLIENTS`   | `8`      | 1 to 64   | How many clients use the database at once                                                                                                          |
+| `--out DIRECTORY`     | none     |           | Where the history and the steps of each run go; without it they are kept only if a run finds something                                             |
 
 ### capsid check history
 
@@ -100,4 +100,4 @@ capsid sim [OPTIONS] [-- <PROGRAM>...]
 | `--handover-ms HANDOVER_MS` | `10000` |           | How long a replica that is to stop may take to hand over, in milliseconds                                                                              |
 | `--watch-stdin`             | none    |           | End once standard input closes, as it does when the program that started it ends                                                                       |
 | `--port PORT`               | none    | 1 or more | The port that every replica listens at; they reach each other as `NAME:PORT`, `0.NAME:PORT`, and `holder.NAME:PORT` for the holder of the first ledger |
-| `--volume PATH`             | none    |           | A directory of this machine in whose place each replica finds a volume of its own, which `capsid fault lose-volumes` empties                           |
+| `--volume PATH`             | none    |           | The absolute path of a directory of this machine, in whose place each replica finds a volume of its own, which `capsid fault lose-volumes` empties     |

@@ -53,7 +53,7 @@ This is what you get, and what you give up:
 
 ## The ledger
 
-All designs but quorums are built on a **ledger**.
+All designs but quorums and the small databases are built on a **ledger**.
 That's a list of entries which Capsid stores, each on the disks of up to three hosts.
 An entry is confirmed once a majority of these disks has it, and from then on it can't get lost or change its place.
 This is what a consensus protocol such as Raft gives other databases.
@@ -183,7 +183,7 @@ The upper half is yours to write:
   Each of these steps is one entry in one shard, written only if nothing changed since the read.
 - **Repair**: whoever finds a lock of a transaction that broke off looks at the deciding key, and finishes or undoes it.
 
-This is a large project, and the parts in the first table are the ones you don't have to write.
+This is a large project, and the parts in the table above are the ones you don't have to write.
 Start with the store that splits its data, and add versions first.
 
 ## Decide how you'll know that it works

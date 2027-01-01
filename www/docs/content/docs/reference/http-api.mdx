@@ -78,7 +78,7 @@ A token that belongs to no project needs a role on the cluster for `*`.
 
 ### Versions
 
-The version of this API is 2, and `GET /v1/health` returns it as `api_version`.
+The version of this API is 6, and `GET /v1/health` returns it as `api_version`.
 If you send `x-capsid-api` with another version, the answer is `invalid_input`.
 Send it if you'd rather fail than misread an answer after an upgrade.
 [`capsid version`](/docs/reference/cli/host#capsid-version) prints the versions of the other formats.
@@ -465,8 +465,8 @@ Another controller that takes over continues with it, and its record stays for a
 
 ### Ledgers
 
-The routes from `entries` on work like those of the [guest API](/docs/reference/guest-api-ledgers), which has their parameters and formats, with `shard` among them.
-Each also takes the number of a shard as `shard`, which is 0 when it is left out.
+The routes from `entries` on work like those of the [guest API](/docs/reference/guest-api-ledgers), which has their parameters and formats.
+Each also takes the number of a shard as `shard`, 0 by default.
 The writer is the operator.
 
 | Route                                    | Input                                    | Returns                        | Action         | Meaning                                                   |

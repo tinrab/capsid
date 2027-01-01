@@ -29,7 +29,7 @@ In Python, [`capsidpy.testing.Simulator`](/docs/reference/python-in-a-sandbox#te
 ## What it starts
 
 The cluster has a project with one service of `--replicas` replicas, named `app` unless you set `--name`.
-Each replica may append to every `--ledger`, and read and write every `--bucket`.
+Each replica may append to every `--ledger`, whose shards Capsid [assigns](/docs/concepts/ledgers#divide-the-shards-among-replicas) to the replicas, and read and write every `--bucket`.
 With three workers, the default, each ledger and each object of a bucket has copies on three.
 
 With `--json`, it prints one line once everything answers:
@@ -89,7 +89,7 @@ mkdir -p data
 capsid sim --name quorum --replicas 3 --port 8080 --volume "$PWD/data" -- python3 quorum.py
 ```
 
-`PATH` has to be a directory of your machine, and what it contains there is out of the program's sight.
+`PATH` is the absolute path of a directory of your machine, whose own files the program doesn't see.
 The volumes have [`rebuild = true`](/docs/reference/manifest#volumes-that-start-empty), so a replica can start with an empty one, which `capsid fault lose-volumes` does.
 They're in `worker-N/volumes`, and nothing limits their size.
 

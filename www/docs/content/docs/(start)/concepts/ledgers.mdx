@@ -70,7 +70,7 @@ With `--keep-snapshots 4`, the ledger keeps the last four and the entries since 
 
 ## Shards
 
-One ledger takes 200 appends a second by default, and every replica of a store applies all of them.
+One list takes 200 appends a second by default, and every replica of a store applies all of them.
 For more, spread your data over several **shards**.
 Each shard is a list of entries with its own claim, snapshots, and size, and its entries can be on other workers than those of the next one.
 
@@ -119,7 +119,7 @@ A replica asks the [guest API](/docs/reference/guest-api-ledgers#the-shards-of-e
 
 - When you scale up, the new replicas get shards from those with the most.
   Each follows a shard first, and holds it only once it has applied its entries.
-- When a replica stops for a scale-down, an update, or a drain, others take its shards before it stops, one after the other, while it serves the rest.
+- When a replica stops for a scale-down, an update, or a drain, others take its shards before it stops, at most eight at a time, while it serves the rest.
 - In an update, the new replica gets the shards of the one that it replaces, and nothing else moves.
 - When a replica crashes or its worker is lost, a follower takes over.
 - When a shard is split, its successors stay with the replicas that had it.
@@ -146,7 +146,7 @@ It tells the ledger which entries it has read, and trims leave the others.
 So it can stop for an update or crash, and then read on where it was.
 
 A reader that never comes back can't fill the ledger.
-The entries that wait for readers take at most a quarter of each shard, or what `capsid ledger set --hold` says.
+The entries that wait for readers take at most a quarter of each shard, or what `capsid ledger set --hold` sets.
 A reader that is further behind gets the snapshot, as any new reader does.
 
 `Reader` in the [Python](/docs/reference/python-in-a-sandbox#readers) and [TypeScript](/docs/reference/typescript-in-a-sandbox#readers) SDKs follows all shards of a ledger, those of a split in the right order.

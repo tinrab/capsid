@@ -61,7 +61,7 @@ Workers stop applying a fault at its end even if they can't reach a controller.
 - Both ledger faults are for shard 0 unless `--shard` names another.
 - `NODE` is the ID of a worker that keeps a replica of the shard and isn't its sequencer.
   `capsid ledger shards` shows them.
-- A `ledger_move` is refused while the ledger's last move isn't settled, and for a ledger with one replica.
+- A `ledger_move` is refused while the shard's last move isn't settled, and for a shard with one replica.
 - `--one-in 1`, the default of `lost-answers`, loses the answer of every write.
 - What a killed VM's kernel had written to its disks survives, even without a flush.
   So a `kill` finds a missing `fsync` only for data that was still in the guest's memory, while `lose_writes` keeps all of it there.
@@ -78,7 +78,7 @@ capsid fault disk-fail workload/kv/0 --volume /data --for 10s
 
 - `lose_writes` applies to the instance's own disk and to all of its volumes.
   What was written before it starts is synced first.
-  From then on, neither the guest's kernel nor ext4 writes anything after a while, as they usually do, and at the end the VM is killed.
+  From then on, the guest's kernel and ext4 write nothing that no program synced, which they otherwise do after a few seconds, and at the end the VM is killed.
   A sync of one file still writes the names of all files, and with very little memory left the kernel writes data anyway.
 - Under `disk_fail`, a program can still read what the guest's kernel has in memory.
   The filesystem doesn't recover, which is why the attempt is killed at the end.
@@ -134,16 +134,16 @@ The SDKs repeat a ledger append with the same request ID, so these faults show l
 `capsid fault ls` shows each fault's `ID`, `KIND`, `STATE`, and `ENDS`, where the state of an ended fault is its reason.
 `capsid fault inspect ID`, and `--json` with every command, show these fields:
 
-| Field              | Meaning                                                                                    |
-| ------------------ | ------------------------------------------------------------------------------------------ |
-| `id`, `project`    | The IDs of the fault and its project                                                       |
-| `spec.kind`        | The kind                                                                                   |
-| `spec.duration_ms` | How long the fault lasts                                                                   |
-| `reach`            | What the targets were at the start: an `instance`, `calls` between two sets, or a `ledger` |
-| `effects`          | How often a fault of calls took effect, by the worker that applied it                      |
-| `created_at`       | When the fault started                                                                     |
-| `ends_at`          | When it ends, unless you remove it first                                                   |
-| `state`            | `active`, or `ended` with the time in `at` and a `reason`                                  |
+| Field              | Meaning                                                                                          |
+| ------------------ | ------------------------------------------------------------------------------------------------ |
+| `id`, `project`    | The IDs of the fault and its project                                                             |
+| `spec.kind`        | The kind                                                                                         |
+| `spec.duration_ms` | How long the fault lasts                                                                         |
+| `reach`            | What the targets were at the start: an `instance`, `calls` between two sets, or a `ledger_shard` |
+| `effects`          | How often a fault of calls took effect, by the worker that applied it                            |
+| `created_at`       | When the fault started                                                                           |
+| `ends_at`          | When it ends, unless you remove it first                                                         |
+| `state`            | `active`, or `ended` with the time in `at` and a `reason`                                        |
 
 `spec` also has the fields of its kind:
 
@@ -158,8 +158,8 @@ The SDKs repeat a ledger append with the same request ID, so these faults show l
 | `disk_fail`, `disk_full` | `instance`, and optionally the path of the `volume`               |
 | `lose_writes`            | `instance`                                                        |
 | `lose_volumes`           | `instance`                                                        |
-| `ledger_move`            | `ledger`                                                          |
-| `ledger_replica`         | `ledger`, `node`, and `ms` if it delays                           |
+| `ledger_move`            | `ledger`, and `shard` unless it's 0                               |
+| `ledger_replica`         | `ledger`, `shard` unless it's 0, `node`, and `ms` if it delays    |
 
 A fault ends for one of these reasons:
 
@@ -168,7 +168,7 @@ A fault ends for one of these reasons:
 | `expired` | Its time ended                                                                                   |
 | `removed` | You removed it                                                                                   |
 | `done`    | It has done all that it does: a `ledger_move`, or a fault that ends with an attempt that is over |
-| `gone`    | Its instance or ledger was removed                                                               |
+| `gone`    | Its instance or ledger was removed, or its shard ended                                           |
 
 `effects` counts calls that were refused or cut, pieces that were held, and answers that were lost.
 It's missing while there are none, so a test can see whether its fault hit anything.

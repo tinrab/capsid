@@ -255,9 +255,11 @@ A paused VM or a program that hangs doesn't ask, and an open request doesn't cou
 | A holder stopped asking, or its worker is silent | Makes a follower the holder, or else the replica with the fewest shards                                                      |
 | A holder doesn't claim its shard for 10 seconds  | Gives the shard to another replica, and that one gets no others while there is a choice                                      |
 | A replica is to stop                             | Picks a new holder for each of its shards. It becomes the holder once it has the entries, and the old one is told to release |
-| One replica has at least two shards more         | Moves shards the same way, at most eight of a ledger at a time, and none while an update runs                                |
+| One replica has at least two shards more         | Moves shards the same way, but none while an update runs                                                                     |
 | A shard ended                                    | Gives its successors the same holder and followers, or, as the holder, whoever claimed them                                  |
 | The leader itself is new                         | Waits 10 seconds for each replica to ask before it takes anything away                                                       |
+
+At most eight shards of a ledger move at a time, since each new holder first loads the state of its shard.
 
 Followers are on other workers than the holder and in other zones, by the label `zone` of their nodes, as far as there are some.
 A new holder waits up to 5 seconds for the release of the old one, and then claims without it.

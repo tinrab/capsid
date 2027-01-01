@@ -13,7 +13,7 @@ Before anybody decides about a request, it goes into a list that all three read 
 The first request for a seat in this list gets it, and since all copies read the same list, all of them know who that was.
 
 None of the three is in charge, so nothing has to take over when one crashes.
-The program has 500 lines and uses only Go's standard library.
+The program has about 500 lines and uses only Go's standard library.
 Replace the seat with a user name, an appointment, or the last item in stock, and it's the same program.
 
 ## Before you start
@@ -306,7 +306,7 @@ On a Linux machine with Go and the [`capsid` command](/docs/installation#install
 
 ```sh
 go build -o booking .
-capsid check sim --name booking --port 8080 --ledger booking \
+capsid check sim --name booking --port 8080 --ledger booking --for 1m \
   -- env BOOKING_CHECK=1 ./booking
 ```
 
@@ -324,7 +324,7 @@ step 4 at 17.7 s: ledger_move, served again after 0.1 s
 To see it fail, let `who` answer without `catchUp`, and run it again.
 The report shows a client that reads an old booking after it was told about a newer one.
 
-To test the deployed service in the same way, add `environment = { BOOKING_CHECK = "1" }` to the manifest and run `capsid check run booking:8080`.
+To test the deployed service in the same way, add `environment = { BOOKING_CHECK = "1" }` below `argv` in the manifest, deploy it, and run `capsid check run booking:8080`.
 It writes random keys and breaks replicas, so do this with a copy for tests.
 [Find consistency bugs in a distributed database](/docs/guides/find-consistency-bugs-in-a-database) explains the reports.
 
@@ -375,4 +375,4 @@ This deletes the bookings.
 - [Choose how to replicate and shard your database](/docs/guides/choose-how-to-replicate-a-database): this design beside those with a leader
 - [Build a replicated SQLite database in Python](/docs/guides/build-a-replicated-sqlite-database): one replica decides, and you can use SQL
 - [Ledgers over HTTP](/docs/reference/guest-api-ledgers): every request, and what each failure means
-- [Deploy a web service](/docs/guides/deploy-a-web-service): your website in front of the service
+- [Deploy a web service with health checks and rollback](/docs/guides/deploy-a-web-service): your website in front of the service

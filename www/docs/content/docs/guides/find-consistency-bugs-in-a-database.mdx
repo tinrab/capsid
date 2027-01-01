@@ -446,10 +446,10 @@ capsid deploy store.toml
 Then check it, with the service's name and port in place of the program:
 
 ```sh
-capsid check run store:8080
+capsid check run store:8080 --for 1m
 ```
 
-It takes 2 minutes, and ends with a list of what happened to the replicas:
+It takes about a minute, and ends with a list of what happened to the replicas:
 
 ```txt
 pass: no violation in 5103 operations with 2 faults

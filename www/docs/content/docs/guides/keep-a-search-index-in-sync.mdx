@@ -296,7 +296,7 @@ Beyond that, it removes what the reader hasn't read, and the service begins with
 After the last write, it compares every key of the two:
 
 ```sh
-capsid check run store:8080 --follower search:8080
+capsid check run store:8080 --follower search:8080 --for 1m
 ```
 
 ```txt

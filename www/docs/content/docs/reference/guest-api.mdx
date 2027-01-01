@@ -44,8 +44,9 @@ From Python and TypeScript, the SDKs have functions for most routes: see [Python
   The tables name the exceptions.
 - Unknown query parameters and unknown fields get 400.
 - A `POST` whose fields are all optional still needs a body, `{}`.
-- Routes marked **ID** need an `x-capsid-request-id` header with a UUID that you make up.
+- Routes marked **ID** take an `x-capsid-request-id` header with a UUID that you make up.
   If you send a request again with the same ID, it takes effect only once.
+  Without the header, each request is a new one.
 - With `wait_ms`, a request waits for something new instead of returning at once.
   It waits up to 30 seconds, unless its section gives another limit.
   A longer time is shortened to the limit.
@@ -68,17 +69,17 @@ If you run untrusted code next to your own in one sandbox, the untrusted code ca
 
 `GET /v1/self` returns these fields:
 
-| Field                            | Meaning                                                                                       |
-| -------------------------------- | --------------------------------------------------------------------------------------------- |
-| `instance`, `attempt`, `node`    | The IDs of the instance, its current attempt, and the node it runs on                         |
-| `name`                           | The instance's name                                                                           |
-| `workload`, `replica`, `ordinal` | The workload's name, the replica as `NAME-ORDINAL`, and its number; `null` outside a workload |
-| `address`                        | Its own address on its private network, if it provides a service                              |
-| `labels`                         | The `region` and `zone` labels of its node, if they're set                                    |
-| `resources`, `egress`            | What the sandbox was started with                                                             |
-| `ledgers`                        | The ledgers it binds, each with `name` and `access`                                           |
-| `volumes`                        | The volumes it mounts, each with `path`, `read_only`, and `replaced`                          |
-| `children`                       | Its budget for child sandboxes, or `null`                                                     |
+| Field                            | Meaning                                                                                         |
+| -------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `instance`, `attempt`, `node`    | The IDs of the instance, its current attempt, and the node it runs on                           |
+| `name`                           | The instance's name                                                                             |
+| `workload`, `replica`, `ordinal` | The workload's name, the replica as `NAME-ORDINAL`, and its number; `null` outside a workload   |
+| `address`                        | Its own address on its private network, if it provides a service                                |
+| `labels`                         | The `region` and `zone` labels of its node, if they're set                                      |
+| `resources`, `egress`            | What the sandbox was started with                                                               |
+| `ledgers`                        | The ledgers it binds, each with `name` and `access`, and a service's with `assign` and `reader` |
+| `volumes`                        | The volumes it mounts, each with `path`, `read_only`, and `replaced`                            |
+| `children`                       | Its budget for child sandboxes, or `null`                                                       |
 
 `replaced` is how many volumes the replica had at this path before, whose data is gone, as [`rebuild`](/docs/reference/manifest#volumes-that-start-empty) allows.
 It's 0 for the first one, and doesn't change while the volume exists.

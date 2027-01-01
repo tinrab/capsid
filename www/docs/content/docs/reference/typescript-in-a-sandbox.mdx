@@ -20,15 +20,18 @@ Durations are in seconds, except in names that end in `_ms`.
 
 ## Every name
 
-| Names                                                                                                                                        | Section                                       |
-| -------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| `guest`, `Guest`, `GuestEventsOptions`, `Service`, `Retried`                                                                                 | [The guest API](#the-guest-api)               |
-| `Child`, `ChildDefinition`                                                                                                                   | [Child sandboxes](#child-sandboxes)           |
-| `Ledger`, `Appended`, `Page`, `Entry`, `Tail`, `Claimed`, `Trimmed`, `Writer`, `Snapshot`, `SnapshotRef`, `SnapshotObject`, `UnknownOutcome` | [Ledgers](#ledgers)                           |
-| `Replica`, `ReplicaShard`, `ReplicaOptions`, `ReplicaWriter`, `NotHolder`, `Holder`                                                          | [Replicas](#replicas)                         |
-| `State`, `MakeState`                                                                                                                         | [The state of a shard](#the-state-of-a-shard) |
-| `Bucket`, `BucketObject`, `Listing`, `Removal`, `Kept`                                                                                       | [Buckets](#buckets)                           |
-| `OperatorOptions`, `Reconcile`, `ReconcileContext`, `Reconciled`, `CustomObject`                                                             | [Operators](#operators)                       |
+| Names                                                                                                                                        | Section                                                 |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `guest`, `Guest`, `GuestEventsOptions`, `Service`, `Retried`                                                                                 | [The guest API](#the-guest-api)                         |
+| `Child`, `ChildDefinition`                                                                                                                   | [Child sandboxes](#child-sandboxes)                     |
+| `Ledger`, `Appended`, `Page`, `Entry`, `Tail`, `Claimed`, `Trimmed`, `Writer`, `Snapshot`, `SnapshotRef`, `SnapshotObject`, `UnknownOutcome` | [Ledgers](#ledgers)                                     |
+| `LedgerShardList`, `ListedLedgerShard`, `LedgerEnd`, `ShardRead`, `ShardTail`, `AppendTo`, `ShardAppend`                                     | [Shards](#shards)                                       |
+| `AssignedLedgerShards`, `AssignedLedgerShard`                                                                                                | [The shards of one replica](#the-shards-of-one-replica) |
+| `Replica`, `ReplicaShard`, `ReplicaOptions`, `ReplicaWriter`, `NotHolder`, `Holder`                                                          | [Replicas](#replicas)                                   |
+| `State`, `MakeState`                                                                                                                         | [The state of a shard](#the-state-of-a-shard)           |
+| `Reader`, `View`                                                                                                                             | [Readers](#readers)                                     |
+| `Bucket`, `BucketObject`, `Listing`, `Removal`, `Kept`                                                                                       | [Buckets](#buckets)                                     |
+| `OperatorOptions`, `Reconcile`, `ReconcileContext`, `Reconciled`, `CustomObject`                                                             | [Operators](#operators)                                 |
 
 The other error classes, such as `NotFound`, come from [`@capsidjs/sdk`](/docs/reference/typescript-sdk#errors).
 
@@ -52,6 +55,7 @@ The other error classes, such as `NotFound`, come from [`@capsidjs/sdk`](/docs/r
 | `children()`, `child(name)`            | Return the current children's records, or a `Child` by name                                                         |
 | `ledger(name)`                         | Returns a [`Ledger`](#ledgers)                                                                                      |
 | `replica(name, make, options)`         | Returns a [`Replica`](#replicas) of the ledger with this name                                                       |
+| `reader(name, view)`                   | Returns a [`Reader`](#readers) of the ledger with this name                                                         |
 | `bucket(name)`, `buckets()`            | Return a [`Bucket`](#buckets), or the names of the sandbox's buckets                                                |
 | `operator(kind, reconcile, options)`   | [Reconciles](#operators) the objects of a kind                                                                      |
 
@@ -161,7 +165,7 @@ await orders.release();
 
 **Rules**
 
-- A write is sent again for 30 seconds after a 503, a 504, or a lost connection.
+- A write is sent again for 30 seconds after a 503, a 504, a lost connection, or a 429 that says how long to wait.
   Then it throws `UnknownOutcome`, a `TimedOut`, if one of the tries may have gone in, and the last failure, such as `Busy`, if none did.
 - Every method that writes takes `requestId`.
   To repeat a write from another process, such as a restarted sandbox, pass the ID of the first try within 60 seconds, or at any time with the same `expectNext`.
@@ -352,6 +356,8 @@ A `Reader` follows all shards of a ledger, to keep something else up to date wit
 The sandbox binds the ledger with `access = "read"` and a name in [`reader`](/docs/reference/manifest#access-to-capsid-from-inside), so the ledger keeps the entries that it hasn't read.
 
 ```ts
+import { setTimeout } from 'node:timers/promises';
+
 import {
   guest,
   type Entry,
@@ -361,27 +367,32 @@ import {
 } from '@capsidjs/sdk/guest';
 
 class Totals implements View {
-  count = 0;
-  private readonly position = new Map<number, number>();
+  readonly count = new Map<number, number>();
+  private readonly index = new Map<number, number>();
 
   positions() {
-    return this.position;
+    return this.index;
   }
 
   apply({ shard }: ListedLedgerShard, entries: Entry[], index: number) {
-    this.count += entries.length;
-    this.position.set(shard, index);
+    this.count.set(shard, (this.count.get(shard) ?? 0) + entries.length);
+    this.index.set(shard, index);
   }
 
   restore({ shard }: ListedLedgerShard, snapshot: Snapshot) {
-    this.position.set(shard, snapshot.index);
+    this.count.set(shard, Number(snapshot.data));
+    this.index.set(shard, snapshot.index);
   }
 }
 
 const reader = await guest().reader('orders', new Totals()).start();
+await setTimeout(5000);
 console.log(reader.view.count);
 await reader.close();
 ```
+
+This view counts the entries of each shard, and `restore` reads the snapshots that `Lines` from [Replicas](#replicas) makes.
+`start()` returns once Capsid knows the view's positions, and `close()` ends the reader.
 
 The reader calls these methods of the view one after another, and each can return a promise:
 

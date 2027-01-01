@@ -162,7 +162,7 @@ for entry in ledger.read().entries:
 
 **Rules**
 
-- A write is sent again for 30 seconds after a 503, a 504, or a lost connection.
+- A write is sent again for 30 seconds after a 503, a 504, a lost connection, or a 429 that says how long to wait.
   Then it raises `UnknownOutcome` if one of the tries may have gone in, and the last failure, such as `Busy`, if none did.
 - Every method that writes takes `request_id=`.
   To repeat a write from another process, such as a restarted sandbox, pass the ID of the first try within 60 seconds, or at any time with the same `expect_next`.
@@ -376,27 +376,34 @@ A `Reader` follows all shards of a ledger, to keep something else up to date wit
 The sandbox binds the ledger with `access = "read"` and a name in [`reader`](/docs/reference/manifest#access-to-capsid-from-inside), so the ledger keeps the entries that it hasn't read.
 
 ```python
+import time
+
 import capsidpy
 
 
 class Totals:
     def __init__(self):
-        self.position, self.count = {}, 0
+        self.index, self.count = {}, {}
 
     def positions(self):
-        return self.position
+        return self.index
 
     def apply(self, shard, entries, index):
-        self.count += len(entries)
-        self.position[shard.shard] = index
+        number = shard.shard
+        self.count[number] = self.count.get(number, 0) + len(entries)
+        self.index[number] = index
 
     def restore(self, shard, snapshot):
-        self.position[shard.shard] = snapshot.index
+        self.count[shard.shard] = int(snapshot.data)
+        self.index[shard.shard] = snapshot.index
 
 
 with capsidpy.Reader(capsidpy.Ledger("orders"), Totals()) as reader:
-    print(reader.view.count)
+    time.sleep(5)
+    print(sum(reader.view.count.values()))
 ```
+
+This view counts the entries of each shard, and `restore` reads the snapshots that `Lines` from [Replicas](#replicas) makes.
 
 `Reader(ledger, view)` calls these methods of the view, all from one thread:
 

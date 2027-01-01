@@ -63,6 +63,8 @@ A range is JSON, where `next` is the first key that this answer left out, and mi
 - Your answers can have other headers and JSON fields besides these, which the check ignores.
 - Every run uses keys that no run had before, so the database doesn't have to be empty.
 - Every replica has to answer a `GET` within 2 minutes after the check starts.
+- Start `run` once all replicas of the service are ready.
+  It's refused while one of them is missing, as in an update.
 
 A database with another protocol needs a small program that translates these requests, as part of the service or as a [sidecar](/docs/reference/manifest#init-steps-and-sidecars) of each replica.
 
@@ -103,7 +105,7 @@ After each step, the check waits until every replica answers a read and one take
 - If the ledger has several shards, each step takes another one of those that get entries.
   `--ledger` names the ledger; without it, `run` takes the only one that the replicas append to.
 - With a [follower](#a-service-that-follows-the-database), every third step hits that service, with a `kill` or an `api_partition`.
-- If the database can split a shard when it's asked to, every second step has a split too: during the fault, or shortly before a `kill` or a `ledger_move`.
+- If the database can split a shard when it's asked to, every second step has a split too: during the fault, or shortly before a `kill`, a `lose_volumes`, or a `ledger_move`.
 
 The seed also decides the operations of each client, but not how they interleave, so two runs with one seed aren't the same.
 
@@ -117,7 +119,7 @@ With `--steps FILE` you choose the steps yourself, one JSON object on each line:
 `quiet_ms` is the time without a fault before the step.
 `target` is the number of a replica, `holder`, `follower`, or `all`, which only `kill` and `lose_writes` take.
 `kill`, `lose_volumes`, and `ledger_move` have no `duration_ms`, and `take_claim` and `ledger_move` no `target`.
-With `split_ms`, the database is asked to split a shard so many milliseconds after the fault began, or before a `kill` or a `ledger_move`.
+With `split_ms`, the database is asked to split a shard so many milliseconds after the fault began, or before a `kill`, a `lose_volumes`, or a `ledger_move`.
 A replica whose shards Capsid [assigns](/docs/reference/guest-api-ledgers#the-shards-of-each-replica) loses them after 10 seconds, so give `take_claim` at least 13.
 A file has at most 200 steps.
 
@@ -150,13 +152,15 @@ Its first replica is compared.
 A `pass` says that this run found nothing, not that the database is correct.
 It requires all of these, and otherwise the verdict is `inconclusive`:
 
+- at least two clients and two replicas;
 - at least 100 reads and 100 writes that succeeded;
+- no key with so many operations at the same time that the check gives up;
 - for each replica, a read that returned what was written at another one;
 - if the replicas claim their ledger, a fault that hit the holder of a claim, and a claim that passed to another replica while its holder was alive;
 - if they don't, a fault that hit each replica;
 - a split, if the database offers them.
 
-With `--steps`, the rules about the faults don't apply.
+With `--steps`, the rules about the faults and the split don't apply.
 
 What is checked is **linearizability**: each operation takes effect at one moment between its start and its answer, on all replicas at once.
 A read may not return a value that was replaced before the read started, on whichever replica.
@@ -164,7 +168,7 @@ A database that promises less, such as reads that may be old, gets a `violation`
 Each key is checked alone, and a range against the keys that were there, so the check doesn't see the order of writes to different keys.
 
 With `--seeds N`, up to `N` runs follow each other with one seed after another, and the first `violation` or `stuck` is the last.
-The report you see and the exit code are those of the first run that isn't a `pass`, and `--json` has the reports of all.
+The report you see and the exit code are those of this run, or else of the first `inconclusive` one, and `--json` has the reports of all.
 
 ## Histories
 
@@ -222,6 +226,8 @@ They only tell which step an operation that contradicts another one fell into, a
 **Rules**
 
 - No value is written twice to one key, so a value that is read says which write it came from.
+- A key has either one value or the elements of its `add` operations, never both.
+  The check refuses a file that mixes them for one key.
 - After an `info`, the client continues under a new `process`, because its last operation may still take effect.
 - A client that can't tell whether a write was done says `info`, never `fail`.
 
