@@ -88,13 +88,15 @@ INDEX_CUTS = steps(
     * 6
 )
 
-# Each time, a few writes to the store without a leader reach one replica only.
-FLICKERS = [
+# Each time, one replica has a few writes to the store without a leader before the
+# others, and answers at once: what it sent them during the delay is still late.
+DELAYS = [
     {
         "quiet_ms": 300,
-        "kind": "partition",
+        "kind": "delay",
         "target": str(n % 3),
-        "duration_ms": 300,
+        "ms": 380,
+        "duration_ms": 1000,
     }
     for n in range(60)
 ]
@@ -124,7 +126,7 @@ FOUND_BY = {
     "forwards-a-write-again": CUTS,
     "the-position-before-the-entries": INDEX_KILLS,
     "reads-the-halves-before-the-whole": INDEX_CUTS,
-    "a-read-leaves-the-older-copy": FLICKERS,
+    "a-read-leaves-the-older-copy": DELAYS,
     "answers-from-an-empty-disk": LOSSES,
 }
 
@@ -224,7 +226,7 @@ def main():
             "the-index-with-kills": (check_index, None, INDEX_KILLS, 1),
             "the-index-with-cuts": (check_index, None, INDEX_CUTS, 1),
             "the-quorum-with-seeds": (check_quorum, None, None, 2),
-            "the-quorum-with-flickers": (check_quorum, None, FLICKERS, 1),
+            "the-quorum-with-delays": (check_quorum, None, DELAYS, 1),
             "the-quorum-with-losses": (check_quorum, None, LOSSES, 1),
         }
         for run, bugs in (

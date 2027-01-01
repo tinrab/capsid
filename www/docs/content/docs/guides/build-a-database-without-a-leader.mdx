@@ -261,7 +261,7 @@ capsid check sim --name quorum --port 8080 --volume "$PWD/data" -- \
 
 | Mistake                                                    | What a client sees                                         | What finds it                                 |
 | ---------------------------------------------------------- | ---------------------------------------------------------- | --------------------------------------------- |
-| A read returns the newer value and leaves the older copy   | The new value, and then the old one again                  | Many short partitions                         |
+| A read returns the newer value and leaves the older copy   | The new value, and then the old one again                  | Many short delays between the replicas        |
 | A replica with an empty volume answers at once             | An acknowledged write is missing                           | `lose_volumes` after a partition of another   |
 | It copies from one replica only                            | The same, if that one missed the write                     | The same                                      |
 | A replica answers before its sync                          | Acknowledged writes are missing after a power failure      | `lose_writes` of all replicas                 |

@@ -247,14 +247,21 @@ def single(args):
             epoch,
             contains="snapshot",
         )
-        trimmed = ledger("trim", "events", "--through", 8, "--epoch", epoch)
+        # A trim keeps the entries of the last minute.
+        session.wait(
+            lambda: (
+                ledger("trim", "events", "--through", 8, "--epoch", epoch)["first"] == 9
+            ),
+            timeout=90,
+            interval=5,
+            description="the trim of entries that are a minute old",
+        )
         below = entries()
         fetched = root / "fetched.bin"
         session.command("ledger", "snapshot", "get", "events", "-o", fetched)
         report.check(
             "a snapshot lets the ledger trim, and a read from below names it",
             stored["index"] == 8
-            and trimmed["first"] == 9
             and below[0]["trimmed"]["index"] == 8
             and below[1]["index"] == 9
             and fetched.read_bytes() == b"state through 8",
